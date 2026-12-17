@@ -1,0 +1,810 @@
+// Life RPG — UI
+import { SKILLS, ACTIVITIES, HABITS, QUESTS, ACHIEVEMENTS, UNIT_CHIPS, PRESTIGE_STEP } from './content.js';
+import { t, nf, sn, xpt, ltr, L, setLang, getLang, dateFmt } from './i18n.js';
+import * as E from './engine.js';
+import { avatarSVG, TIER_COLORS } from './avatar.js';
+import { icon } from './icons.js';
+import { sfx, haptic, floatText, burst, confetti, setFx } from './fx.js';
+import { barChart, radar } from './charts.js';
+
+const app = document.getElementById('app');
+let tab = 'home', logTab = 'good', histDays = 14;
+const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+const tl = r => getLang() === 'fa' ? r.tfa : r.ten;
+const S = () => E.S;
+const rateText = it => {
+  const v = ltr((it.xp > 0 ? '+' : '−') + nf(Math.abs(it.xp)) + ' XP');
+  return v + ({ min: t('perMin'), reps: t('perRep'), times: t('perTime'), hours: t('perHour'), once: '' }[it.unit] || '');
+};
+const unitLabel = (u, q) => u === 'once' ? '' : nf(q) + ' ' + t('unit_' + u);
+const skillGrad = s => '--c1:' + s.c1 + ';--c2:' + s.c2;
+const tierStyle = tier => { const [a, b] = TIER_COLORS[tier]; return '--t1:' + a + ';--t2:' + b; };
+function dayLabel(k) {
+  const tk = E.todayKey();
+  if (k === tk) return t('today');
+  if (k === E.addDays(tk, -1)) return t('yesterday');
+  return dateFmt(E.keyToDate(k), { weekday: 'short', month: 'short', day: 'numeric' });
+}
+function evName(e) {
+  if (e.k === 'pen') return t('aimlessPenalty');
+  if (e.k === 'lv') { const l = S().goals.levers.find(l => l.id === e.a); return l ? l.label : e.n || t('L_levers'); }
+  if (e.k === 'boss') return '👹 ' + t('bossDefeated') + ': ' + (e.n || '');
+  if (e.k === 'q') { if (e.a === 'sweep') return t('sweep'); const q = QUESTS.find(q => q.id === e.a); return q ? L(q) : t('quest'); }
+  const it = E.item(e.a); return it ? L(it) : (e.n || '?');
+}
+function evEmoji(e) { if (e.k === 'pen') return '🧭'; if (e.k === 'lv') return '🕹️'; if (e.k === 'boss') return '👹'; if (e.k === 'q') return e.a === 'sweep' ? '🧹' : '📜'; const it = E.item(e.a); return it ? it.emoji : (e.em || '⭐'); }
+
+// ---------------- Shell ----------------
+function shell() {
+  app.innerHTML = `
+    <div class="bg-fx" aria-hidden="true"><i></i><i></i><i></i></div>
+    <main id="view"></main>
+    <nav id="nav">
+      <button data-tab="home">${icon('home')}<span data-t="tabHome"></span></button>
+      <button data-tab="goals">${icon('goals')}<span data-t="tabGoals"></span></button>
+      <button data-tab="stats">${icon('stats')}<span data-t="tabStats"></span></button>
+      <button data-tab="log" class="nav-log"><b>${icon('plus')}</b></button>
+      <button data-tab="history">${icon('history')}<span data-t="tabHistory"></span></button>
+      <button data-tab="settings">${icon('settings')}<span data-t="tabSettings"></span></button>
+    </nav>
+    <div id="toasts"></div><div id="sheet-root"></div><div id="overlay-root"></div>`;
+}
+function applyLang() {
+  setLang(S().lang);
+  const fa = getLang() === 'fa';
+  document.documentElement.lang = fa ? 'fa' : 'en';
+  document.documentElement.dir = fa ? 'rtl' : 'ltr';
+  document.body.classList.toggle('fa', fa);
+  app.querySelectorAll('[data-t]').forEach(el => el.textContent = t(el.dataset.t));
+}
+function render() {
+  const v = document.getElementById('view');
+  const views = { home: renderHome, goals: renderGoals, log: renderLog, stats: renderStats, history: renderHistory, settings: renderSettings };
+  v.innerHTML = views[tab]();
+  v.dataset.tab = tab;
+  app.querySelectorAll('#nav [data-tab]').forEach(b => b.classList.toggle('on', b.dataset.tab === tab));
+}
+function go(t2) { if (t2 === tab) return; tab = t2; render(); window.scrollTo(0, 0); }
+
+// ---------------- Home ----------------
+function levelBar(st, big = true) {
+  const li = st.lvl;
+  const pct = li.debt ? 0 : Math.max(2, li.pct * 100);
+  const label = ltr(li.debt ? sn(st.total) + ' XP' : nf(li.into) + ' / ' + nf(li.need) + ' XP');
+  return `<div class="lvbar ${big ? 'big' : ''} ${li.debt ? 'debt' : ''}"><div class="lvbar-fill" style="width:${pct}%"><div class="lvbar-shine"></div></div></div>
+    <div class="lvbar-meta"><span>${t('level')} <b class="num">${nf(st.level)}</b></span><span class="num">${label}</span></div>`;
+}
+function renderHome() {
+  const st = E.stats(), r = st.rank, nr = st.next, s = S();
+  const toNext = E.cumXp(nr.min) - st.total;
+  const td = st.today;
+  const formCls = { Fire: 'fire', Rising: 'up', Steady: 'mid', Slipping: 'down', Collapse: 'bad' }[st.form];
+  let h = `<section class="hero" style="${tierStyle(r.tier)}">
+    <div class="hero-glow"></div>
+    <button class="hero-av" data-act="ladder" aria-label="rank ladder">${avatarSVG({ tier: r.tier, photo: s.photo, badge: t('lv') + ' ' + nf(st.level), size: 150 })}</button>
+    <div class="hero-name">${esc(s.name || 'Player')}</div>
+    <button class="rank-name tier${r.tier}" data-act="ladder">${esc(L(r))}</button>
+    <div class="tagline">“${esc(tl(r))}”</div>
+    <div class="hero-bar">${levelBar(st)}</div>
+    <button class="next-rank" data-act="ladder">${icon('target')}<span>${t('nextRank')}: <b>${esc(L(nr))}</b> · ${t('atLevel', { n: nf(nr.min) })} · ${t('xpToGo', { n: nf(Math.max(0, toNext)) })}</span></button>
+    <div class="chips-row">
+      <div class="chip streak ${st.streak ? 'lit' : ''}">${icon('flame')}<b class="num">${nf(st.streak)}</b><span>${t('days')}</span><em class="num">×${nf(st.mult, { maximumFractionDigits: 2 })}</em></div>
+      <div class="chip form ${formCls}">${icon('bolt')}<span>${t('form' + st.form)}</span></div>
+      <div class="chip today ${td.pos + td.neg < 0 ? 'neg' : ''}">${icon('clock')}<span>${t('today')}</span><b class="num">${sn(td.pos + td.neg)}</b></div>
+    </div>
+  </section>`;
+  h += pinnedMission();
+  if (s.events.length > 15 && Date.now() - (s.lastBackup || s.created) > 14 * E.DAY)
+    h += `<button class="nudge" data-act="go-settings">${icon('download')}<span>${t('backupNudge')}</span></button>`;
+  h += questsCard(E.todayKey());
+  // skills
+  h += `<section class="card"><div class="card-h"><h2>${t('skills')}</h2></div><div class="skills">`;
+  for (const sk of SKILLS) {
+    const x = st.skills[sk.id];
+    h += `<div class="skill" style="${skillGrad(sk)}">
+      <div class="sk-ic">${icon(sk.icon)}</div>
+      <div class="sk-main"><div class="sk-top"><span class="sk-name">${L(sk)}</span><span class="sk-lv">${t('lv')} <b class="num">${nf(x.level)}</b></span></div>
+      <div class="sk-bar">${'<i></i>'.repeat(10)}<div class="sk-fill" style="width:${Math.max(1.5, x.pct * 100)}%"></div></div>
+      <div class="sk-meta num">${nf(x.into)} / ${nf(x.need)}</div></div></div>`;
+  }
+  h += `</div></section>`;
+  // clean streaks
+  const tracked = s.tracked.map(id => E.item(id)).filter(Boolean);
+  if (tracked.length) {
+    h += `<section class="card"><div class="card-h"><h2>${t('cleanStreaks')}</h2></div><div class="clean-row">`;
+    for (const it of tracked) {
+      const cs = E.cleanStreak(it.id);
+      const pct = Math.min(100, cs.best ? cs.cur / cs.best * 100 : 100);
+      h += `<div class="clean"><div class="clean-ring" style="--p:${pct}"><span>${it.emoji}</span></div>
+        <div class="clean-n num">${nf(cs.cur)}</div><div class="clean-l">${t('daysClean')}</div><div class="clean-name">${esc(L(it))}</div><div class="clean-b">${t('best')} ${nf(cs.best)}</div></div>`;
+    }
+    h += `</div></section>`;
+  }
+  // quick log
+  const used = Object.entries(st.uses).filter(([id]) => { const it = E.item(id); return it && !it.bad; }).sort((a, b) => b[1] - a[1]).map(([id]) => id);
+  const quick = [...new Set([...used, 'gym', 'study', 'deepwork', 'postponed', 'sleep', 'read'])].slice(0, 6).map(id => E.item(id)).filter(Boolean);
+  h += `<section class="card"><div class="card-h"><h2>${t('quickLog')}</h2><button class="link" data-tab="log">${t('seeAll')}</button></div><div class="grid">${quick.map(tile).join('')}</div></section>`;
+  return h;
+}
+function questsCard(k) {
+  const qs = E.questsFor(k), d = E.dayData(k);
+  const done = qs.filter(q => d.quests[q.id]).length;
+  let h = `<section class="card quests"><div class="card-h"><h2>${icon('star')} ${t('quests')}</h2><span class="muted num">${t('questsDone', { a: nf(done), b: nf(3) })}</span></div>`;
+  for (const q of qs) {
+    const p = E.questProgress(q, d), ok = !!d.quests[q.id];
+    const pct = q.kind === 'clean' ? (ok ? 100 : 0) : Math.min(100, p / q.target * 100);
+    const claim = q.kind === 'clean' && !ok && E.cleanClaimable(k);
+    h += `<div class="quest ${ok ? 'done' : ''}"><div class="q-check">${ok ? icon('check') : ''}</div>
+      <div class="q-main"><div class="q-t">${esc(L(q))}</div>
+      ${q.kind === 'clean' ? '' : `<div class="q-bar"><div style="width:${pct}%"></div></div><div class="q-p num">${nf(Math.min(p, q.target))} / ${nf(q.target)}</div>`}</div>
+      ${claim ? `<button class="btn-claim" data-act="claim-clean">${t('claim')}</button>` : `<div class="q-r num">${sn(q.reward)}</div>`}</div>`;
+  }
+  h += `<div class="sweep ${d.quests.sweep ? 'done' : ''}">${icon('trophy')} ${t('sweepBonus', { n: nf(50) })}</div></section>`;
+  return h;
+}
+function tile(it) {
+  const sk = E.skill(it.skill);
+  return `<button class="tile ${it.bad ? 'bad' : ''}" data-log="${it.id}" style="${skillGrad(sk)}"><span class="t-emo">${it.emoji}</span><span class="t-name">${esc(L(it))}</span><span class="t-xp num">${rateText(it)}</span></button>`;
+}
+
+// ---------------- Log ----------------
+function renderLog() {
+  const st = E.stats(), s = S();
+  let h = `<header class="page-h"><h1>${t('tabLog')}</h1>${miniLevel(st)}</header>
+    <div class="seg big"><button class="${logTab === 'good' ? 'on' : ''}" data-act="logtab" data-v="good">${icon('bolt')} ${t('good')}</button><button class="${logTab === 'bad' ? 'on bad' : ''}" data-act="logtab" data-v="bad">${icon('skull')} ${t('bad')}</button></div>`;
+  if (logTab === 'good') {
+    for (const sk of SKILLS) {
+      const items = [...ACTIVITIES, ...s.custom.filter(c => !c.bad)].filter(a => a.skill === sk.id);
+      h += `<section class="log-sec" style="${skillGrad(sk)}"><div class="log-sec-h"><span class="sk-ic sm">${icon(sk.icon)}</span><h2>${L(sk)}</h2><span class="sk-lv">${t('lv')} <b class="num">${nf(st.skills[sk.id].level)}</b></span></div>
+        <div class="grid">${items.map(tile).join('')}<button class="tile add" data-act="custom" data-skill="${sk.id}">${icon('plus')}<span class="t-name">${t('addCustom')}</span></button></div></section>`;
+    }
+  } else {
+    const items = [...HABITS, ...s.custom.filter(c => c.bad)];
+    h += `<p class="warn">${icon('skull')} ${t('badWarn')}</p><div class="grid">`;
+    for (const it of items) {
+      const cs = E.cleanStreak(it.id);
+      h += `<button class="tile bad" data-log="${it.id}"><span class="t-emo">${it.emoji}</span><span class="t-name">${esc(L(it))}</span><span class="t-xp num">${rateText(it)}</span><span class="t-clean num">${nf(cs.cur)} ${t('daysClean')}</span></button>`;
+    }
+    h += `<button class="tile add" data-act="custom" data-bad="1">${icon('plus')}<span class="t-name">${t('addCustom')}</span></button></div>`;
+  }
+  return h;
+}
+function miniLevel(st) {
+  return `<button class="mini-lv" data-act="ladder" style="${tierStyle(st.rank.tier)}"><span class="num">${t('lv')} ${nf(st.level)}</span><i><b style="width:${st.lvl.debt ? 0 : st.lvl.pct * 100}%"></b></i></button>`;
+}
+
+// ---------------- Log sheet ----------------
+let sheetState = null;
+function openSheet(html, cls = '') {
+  const root = document.getElementById('sheet-root');
+  root.innerHTML = `<div class="sheet-backdrop" data-act="close-sheet"></div><div class="sheet ${cls}" role="dialog"><div class="grab"></div>${html}</div>`;
+  requestAnimationFrame(() => root.classList.add('open'));
+}
+function closeSheet() { const root = document.getElementById('sheet-root'); root.classList.remove('open'); sheetState = null; setTimeout(() => { if (!root.classList.contains('open')) root.innerHTML = ''; }, 260); }
+function openLogSheet(id) {
+  const it = E.item(id); if (!it) return;
+  const sk = E.skill(it.skill);
+  sheetState = { id, q: it.def || UNIT_CHIPS[it.unit][0] || 1, back: 0 };
+  const chips = UNIT_CHIPS[it.unit];
+  const tracked = S().tracked.includes(id);
+  openSheet(`
+    <div class="sh-head" style="${skillGrad(sk)}"><div class="sh-emo">${it.emoji}</div><div><div class="sh-name">${esc(L(it))}</div>
+      <div class="sh-sub"><span class="pill">${icon(sk.icon)} ${L(sk)}</span><span class="num">${rateText(it)}</span></div></div></div>
+    ${it.unit === 'once' ? '' : `<div class="qty"><button class="qbtn" data-act="q-step" data-d="-1">−</button><div class="qval"><input id="qv" type="number" inputmode="numeric" min="1" value="${sheetState.q}"><span>${t('unit_' + it.unit)}</span></div><button class="qbtn" data-act="q-step" data-d="1">+</button></div>
+    <div class="qchips">${chips.map(c => `<button class="qchip" data-act="q-set" data-v="${c}">${nf(c)}</button>`).join('')}</div>`}
+    <div class="seg"><button class="on" data-act="back" data-v="0">${t('today')}</button><button data-act="back" data-v="1">${t('yesterday')}</button></div>
+    <div class="sh-prev ${it.bad ? 'neg' : ''}"><div class="sh-prev-l">${it.bad ? t('youWillLose') : t('youWillGain')}</div><div class="sh-prev-x num" id="pv"></div><div class="sh-prev-m" id="pm"></div></div>
+    ${it.bad ? `<p class="warn small">${t('badWarn')}</p><label class="tog"><input type="checkbox" data-act="track" ${tracked ? 'checked' : ''}><span></span>${t('trackStreak')}</label>` : ''}
+    <button class="btn-primary ${it.bad ? 'danger' : ''}" data-act="do-log">${it.bad ? t('confess') : t('logIt')}</button>`, it.bad ? 'bad' : '');
+  updatePreview();
+  const inp = document.getElementById('qv');
+  if (inp) inp.addEventListener('input', () => { sheetState.q = Math.max(1, Math.min(10000, parseInt(inp.value) || 1)); updatePreview(false); });
+}
+function updatePreview(syncInput = true) {
+  if (!sheetState) return;
+  const it = E.item(sheetState.id), p = E.preview(it, sheetState.q, sheetState.back);
+  document.getElementById('pv').textContent = xpt(p.x);
+  document.getElementById('pm').textContent = p.m > 1 ? '×' + nf(p.m, { maximumFractionDigits: 2 }) + ' ' + t('streakBonus') : '';
+  const inp = document.getElementById('qv'); if (inp && syncInput) inp.value = sheetState.q;
+  document.querySelectorAll('.qchip').forEach(c => c.classList.toggle('on', +c.dataset.v === sheetState.q));
+  document.querySelectorAll('.sheet [data-act="back"]').forEach(c => c.classList.toggle('on', +c.dataset.v === sheetState.back));
+}
+
+// ---------------- Logging + feedback ----------------
+async function doLog(btn) {
+  const { id, q, back } = sheetState; const it = E.item(id);
+  const r = btn.getBoundingClientRect(); const cx = r.left + r.width / 2, cy = r.top;
+  const before = E.snapshot();
+  const e = E.logActivity(id, q, back);
+  const k = E.dayKey(e.t);
+  const quests = E.reconcile(k);
+  const after = E.snapshot();
+  E.trackLevelFlags(before, after);
+  const ach = E.checkAchievements();
+  E.save();
+  closeSheet(); render();
+  if (e.x >= 0) { sfx.log(); haptic(25); floatText(cx, cy, xpt(e.x), 'pos'); burst(cx, cy); }
+  else { sfx.bad(); haptic([60, 40, 120]); floatText(cx, cy, xpt(e.x), 'neg'); burst(cx, cy, ['#ef4444', '#7f1d1d', '#f97316'], 18, 90); document.body.classList.add('shake'); setTimeout(() => document.body.classList.remove('shake'), 500); }
+  xpToast(e, before, after);
+  for (const q of quests) setTimeout(() => { sfx.coin(); toast(`<span class="t-ic">📜</span><div><b>${q.id === 'sweep' ? t('sweep') : t('quest')}</b><span>${q.id === 'sweep' ? '' : esc(L(q))}</span></div><b class="num pos">${xpt(q.reward)}</b>`, 'quest'); }, 700);
+  for (const sk of SKILLS) {
+    const a = before.skills[sk.id], b = after.skills[sk.id];
+    if (a !== b) setTimeout(() => toast(`<span class="t-ic sk" style="${skillGrad(sk)}">${icon(sk.icon)}</span><div><b>${t(b > a ? 'skillUp' : 'skillDown', { s: L(sk), n: nf(b) })}</b></div>`, b > a ? 'up' : 'down'), 900);
+  }
+  if (after.level !== before.level) await new Promise(res => setTimeout(res, 650)), await levelOverlay(before, after);
+  ach.forEach((a, i) => setTimeout(() => { sfx.coin(); toast(`<span class="t-ic">${a.icon}</span><div><b>${t('achUnlocked')}</b><span>${esc(a[getLang()][0])}</span></div>`, 'ach', 4200); }, 400 + i * 600));
+}
+function undoEvent(e) {
+  if (e.k === 'boss') S().goals.victories = S().goals.victories.filter(v => !(v.name === e.n && Math.abs(v.t - e.t) < 2000));
+  E.removeEvent(e.id); E.reconcile(E.dayKey(e.t));
+  const st = E.stats(); if (S().flags.dropFrom && st.level >= S().flags.dropFrom) S().flags.dropFrom = 0;
+  E.save(); render(); toast(`<span class="t-ic">↩️</span><div><b>${t('undone')}</b><span>${esc(evName(e))}</span></div>`, '');
+}
+function xpToast(e, before, after) {
+  const st = E.stats();
+  const id = 'xt' + e.id;
+  const from = before.level === after.level ? before.pct : (after.level > before.level ? 0 : 1);
+  const el = toast(`<span class="t-ic">${evEmoji(e)}</span><div class="xt-main"><b>${esc(evName(e))}</b><span class="num">${unitLabel(e.u, e.q)}</span><i class="xt-bar"><b id="${id}" style="width:${from * 100}%"></b></i></div>
+    <b class="num ${e.x < 0 ? 'neg' : 'pos'}">${sn(e.x)}</b><button class="t-undo" data-undo>${icon('undo')}<span>${t('undo')}</span></button>`, e.x < 0 ? 'down' : 'up', 4500);
+  el.querySelector('[data-undo]').onclick = () => { el.remove(); undoEvent(e); };
+  requestAnimationFrame(() => requestAnimationFrame(() => { const b = document.getElementById(id); if (b) b.style.width = (st.lvl.debt ? 0 : st.lvl.pct * 100) + '%'; }));
+}
+function toast(html, cls = '', ms = 3200) {
+  const root = document.getElementById('toasts');
+  const el = document.createElement('div'); el.className = 'toast ' + cls; el.innerHTML = html;
+  root.appendChild(el);
+  while (root.children.length > 3) root.firstChild.remove();
+  setTimeout(() => { el.classList.add('out'); setTimeout(() => el.remove(), 350); }, ms);
+  return el;
+}
+
+// ---------------- Overlays ----------------
+function overlay(html, cls) {
+  return new Promise(res => {
+    const root = document.getElementById('overlay-root');
+    const el = document.createElement('div'); el.className = 'ov ' + cls; el.innerHTML = html;
+    root.appendChild(el);
+    requestAnimationFrame(() => el.classList.add('in'));
+    const close = () => { el.classList.remove('in'); el.classList.add('out'); setTimeout(() => { el.remove(); res(); }, 300); };
+    el.querySelectorAll('[data-close]').forEach(b => b.onclick = close);
+    el._close = close;
+  });
+}
+function levelOverlay(before, after) {
+  const up = after.level > before.level;
+  const r = E.rankFor(after.level), rankChanged = after.rankIdx !== before.rankIdx;
+  const msgs = t(up ? 'upMsg' : 'downMsg'); const msg = msgs[Math.floor(Math.random() * msgs.length)];
+  const [c1, c2] = TIER_COLORS[r.tier];
+  if (up) { sfx.up(); haptic([40, 60, 40, 60, 120]); setTimeout(() => confetti([c1, c2, '#fff', '#facc15']), 200); }
+  else { sfx.down(); haptic([200, 80, 300]); }
+  return overlay(`<div class="ov-bg"></div><div class="ov-rays"></div>
+    <div class="ov-box" style="${tierStyle(r.tier)}">
+      <div class="ov-kick">${up ? t('levelUp') : t('levelDown')}</div>
+      <div class="ov-av">${avatarSVG({ tier: r.tier, photo: S().photo, size: 170 })}</div>
+      <div class="ov-lv num"><span class="old">${nf(before.level)}</span><span class="arrow">${up ? '▲' : '▼'}</span><span class="new">${nf(after.level)}</span></div>
+      ${rankChanged ? `<div class="ov-rk">${up ? t('newRank') : t('rankLost')}</div><div class="ov-rank tier${r.tier}">${esc(L(r))}</div><div class="ov-tag">“${esc(tl(r))}”</div>` : ''}
+      <div class="ov-msg">${esc(msg)}</div>
+      <button class="btn-primary ${up ? '' : 'danger'}" data-close>${t('continue')}</button>
+    </div>`, up ? 'up' : 'down');
+}
+function ladder() {
+  const st = E.stats(); const list = E.rankLadder().reverse();
+  const html = `<div class="ov-bg" data-close></div><div class="ov-panel"><div class="panel-h"><h2>${t('rankLadder')}</h2><button class="icon-btn" data-close>${icon('x')}</button></div>
+    <div class="ladder">
+    <div class="rung prestige-note">♾️ ${t('prestige')}: ${getLang() === 'fa' ? 'هر ' + nf(PRESTIGE_STEP) + ' لول یک طبقهٔ جاودانه، تا بی‌نهایت' : 'a new Immortal tier every ' + PRESTIGE_STEP + ' levels, forever'}</div>
+    ${list.map(r => { const cur = r.idx === st.rank.idx, locked = r.min > st.level && !cur;
+      return `<div class="rung ${cur ? 'cur' : ''} ${locked ? 'locked' : ''}" style="${tierStyle(r.tier)}">
+        <div class="rung-av">${avatarSVG({ tier: r.tier, size: 48, photo: cur ? S().photo : null })}</div>
+        <div class="rung-main"><div class="rung-name tier${r.tier}">${esc(L(r))}</div><div class="rung-tag">${esc(tl(r))}</div></div>
+        <div class="rung-lv num">${r.min < 0 ? '< 0 XP' : t('lv') + ' ' + nf(r.min)}${cur ? `<em>${t('you')}</em>` : ''}</div></div>`; }).join('')}
+    </div></div>`;
+  overlay(html, 'panel');
+  setTimeout(() => document.querySelector('.rung.cur')?.scrollIntoView({ block: 'center' }), 50);
+}
+
+// ---------------- Stats ----------------
+function weekData(startK) {
+  const days = []; for (let i = 0; i < 7; i++) days.push(E.addDays(startK, i));
+  let pos = 0, neg = 0, active = 0, bad = 0, best = null; const skills = {};
+  for (const k of days) { const d = E.dayData(k); pos += d.pos; neg += d.neg; bad += d.bad; if (d.core >= 30) active++;
+    for (const s in d.skills) skills[s] = (skills[s] || 0) + d.skills[s];
+    if (d.pos + d.neg > 0 && (!best || d.pos + d.neg > best.v)) best = { k, v: d.pos + d.neg }; }
+  return { pos, neg, net: pos + neg, active, bad, best, skills };
+}
+function weekCard(w, prev, title) {
+  const diff = prev.net ? Math.round((w.net - prev.net) / Math.abs(prev.net) * 100) : null;
+  return `<div class="week"><div class="week-top"><div><div class="muted">${title}</div><div class="week-net num ${w.net < 0 ? 'neg' : ''}">${sn(w.net)} <small>XP</small></div></div>
+    ${diff !== null ? `<div class="delta ${diff >= 0 ? 'up' : 'down'} num">${diff >= 0 ? '▲' : '▼'} ${nf(Math.abs(diff))}%<small>${t('vsLast')}</small></div>` : ''}</div>
+    <div class="kv4"><div><b class="num pos">${sn(w.pos)}</b><span>${t('gained')}</span></div><div><b class="num neg">${sn(w.neg)}</b><span>${t('lost')}</span></div>
+    <div><b class="num">${nf(w.active)}/${nf(7)}</b><span>${t('activeDays')}</span></div><div><b class="num ${w.bad ? 'neg' : ''}">${nf(w.bad)}</b><span>${t('badCount')}</span></div></div>
+    ${w.best ? `<div class="muted small">${t('bestDay')}: <b>${dayLabel(w.best.k)}</b> (${xpt(w.best.v)})</div>` : ''}</div>`;
+}
+function renderStats() {
+  const st = E.stats(), tk = E.todayKey(), ws = E.weekStartKey(tk);
+  const w = weekData(ws), pw = weekData(E.addDays(ws, -7));
+  let h = `<header class="page-h"><h1>${t('tabStats')}</h1>${miniLevel(st)}</header>`;
+  h += `<section class="card">${weekCard(w, pw, t('weekly'))}</section>`;
+  const days = []; for (let i = 13; i >= 0; i--) { const k = E.addDays(tk, -i); const d = E.dayData(k); days.push({ k, pos: d.pos, neg: d.neg, skills: d.skills, today: i === 0 }); }
+  h += `<section class="card"><div class="card-h"><h2>${t('xp14')}</h2></div>${barChart(days, { skills: SKILLS, fmtLabel: d => nf(E.keyToDate(d.k).getDate()) })}
+    <div class="legend">${SKILLS.map(s => `<span style="${skillGrad(s)}"><i></i>${L(s)}</span>`).join('')}<span class="lg-neg"><i></i>${t('bad')}</span></div></section>`;
+  const lv = SKILLS.map(s => st.skills[s.id].level + st.skills[s.id].pct);
+  const mx = Math.max(10, ...lv) * 1.1;
+  h += `<section class="card"><div class="card-h"><h2>${t('skillMap')}</h2></div><div class="radar-wrap">${radar(lv.map(v => v / mx), SKILLS.map(s => L(s) + ' ' + nf(st.skills[s.id].level)), SKILLS.map(s => s.c1))}</div></section>`;
+  const s30 = {}; let m30 = 1;
+  for (let i = 0; i < 30; i++) { const d = E.dayData(E.addDays(tk, -i)); for (const s in d.skills) s30[s] = (s30[s] || 0) + d.skills[s]; }
+  SKILLS.forEach(s => m30 = Math.max(m30, Math.abs(s30[s.id] || 0)));
+  h += `<section class="card"><div class="card-h"><h2>${t('last30')}</h2></div>${SKILLS.map(s => { const v = s30[s.id] || 0;
+    return `<div class="hbar" style="${skillGrad(s)}"><span class="hb-l">${icon(s.icon)} ${L(s)}</span><div class="hb-t"><i class="${v < 0 ? 'neg' : ''}" style="width:${Math.abs(v) / m30 * 100}%"></i></div><b class="num">${sn(v)}</b></div>`; }).join('')}</section>`;
+  h += `<section class="card"><div class="card-h"><h2>${t('lifetime')}</h2></div><div class="kv4 life">
+    <div><b class="num">${nf(Math.round(st.min.know / 6) / 10)}</b><span>${t('hoursLearn')}</span></div><div><b class="num">${nf(Math.round(st.min.body / 6) / 10)}</b><span>${t('hoursBody')}</span></div>
+    <div><b class="num">${nf(Math.round(st.min.work / 6) / 10)}</b><span>${t('hoursWork')}</span></div><div><b class="num">${nf(st.bestStreak)}</b><span>${t('best')} ${t('streak')}</span></div>
+    <div><b class="num pos">${nf(st.gained)}</b><span>${t('totalXp')}</span></div><div><b class="num neg">${nf(-st.lost)}</b><span>${t('totalLost')}</span></div>
+    <div><b class="num">${nf(st.goodCount)}</b><span>${t('logs')}</span></div><div><b class="num">${nf(st.questCount)}</b><span>${t('quests')}</span></div></div></section>`;
+  const got = ACHIEVEMENTS.filter(a => S().ach[a.id]).length;
+  h += `<section class="card"><div class="card-h"><h2>${icon('trophy')} ${t('achievements')}</h2><span class="muted num">${nf(got)}/${nf(ACHIEVEMENTS.length)}</span></div><div class="ach-grid">
+    ${ACHIEVEMENTS.map(a => { const on = !!S().ach[a.id]; const [n, d] = a[getLang()];
+      return `<div class="ach ${on ? 'on' : ''}"><div class="ach-ic">${on ? a.icon : icon('lock')}</div><div class="ach-n">${esc(n)}</div><div class="ach-d">${esc(d)}</div></div>`; }).join('')}</div></section>`;
+  return h;
+}
+
+// ---------------- History ----------------
+function renderHistory() {
+  const st = E.stats();
+  const keys = [...st.byDay.keys()].sort().reverse();
+  let h = `<header class="page-h"><h1>${t('tabHistory')}</h1>${miniLevel(st)}</header>`;
+  if (!keys.length) return h + `<div class="empty">${icon('history')}<p>${t('noHistory')}</p></div>`;
+  for (const k of keys.slice(0, histDays)) {
+    const d = st.byDay.get(k);
+    h += `<section class="card day"><div class="day-h"><h3>${dayLabel(k)}</h3><b class="num ${d.pos + d.neg < 0 ? 'neg' : 'pos'}">${xpt(d.pos + d.neg)}</b></div>`;
+    for (const e of [...d.list].reverse()) {
+      h += `<div class="row ${e.x < 0 ? 'bad' : ''} ${e.k === 'q' ? 'q' : ''} ${e.k === 'pen' ? 'pen' : ''}"><span class="r-emo">${evEmoji(e)}</span><div class="r-main"><div class="r-n">${esc(evName(e))}</div>
+        <div class="r-s num">${dateFmt(new Date(e.t), { hour: '2-digit', minute: '2-digit', hour12: false })}${e.u !== 'once' ? ' · ' + unitLabel(e.u, e.q) : ''}${e.m > 1 ? ' · ×' + nf(e.m, { maximumFractionDigits: 2 }) : ''}</div></div>
+        <b class="num r-x ${e.x < 0 ? 'neg' : 'pos'}">${sn(e.x)}</b>${(e.k === 'q' && e.a !== 'q_clean') || e.k === 'pen' ? '<span class="r-del ph"></span>' : `<button class="r-del" data-act="del" data-id="${e.id}" aria-label="delete">${icon('x')}</button>`}</div>`;
+    }
+    h += `</section>`;
+  }
+  if (keys.length > histDays) h += `<button class="btn-ghost wide" data-act="more">${t('loadMore')}</button>`;
+  return h;
+}
+
+// ---------------- Settings ----------------
+function renderSettings() {
+  const s = S(), st = E.stats();
+  const lb = s.lastBackup ? dateFmt(new Date(s.lastBackup), { year: 'numeric', month: 'short', day: 'numeric' }) : t('never');
+  let h = `<header class="page-h"><h1>${t('settings')}</h1>${miniLevel(st)}</header>
+  <section class="card"><div class="card-h"><h2>${t('profile')}</h2></div>
+    <div class="prof"><div class="prof-av">${avatarSVG({ tier: st.rank.tier, photo: s.photo, size: 96 })}</div>
+    <div class="prof-f"><label class="fld"><span>${t('name')}</span><input id="nm" value="${esc(s.name)}" maxlength="24" placeholder="Player"></label>
+    <div class="btns"><label class="btn-ghost">${icon('camera')} ${t('uploadPhoto')}<input type="file" accept="image/*" id="photo" hidden></label>
+    ${s.photo ? `<button class="btn-ghost" data-act="rm-photo">${icon('trash')}</button>` : ''}</div></div></div></section>
+  <section class="card set">
+    <div class="set-row"><span>${icon('globe')} ${t('language')}</span><div class="seg sm"><button class="${s.lang === 'en' ? 'on' : ''}" data-act="lang" data-v="en">English</button><button class="${s.lang === 'fa' ? 'on' : ''}" data-act="lang" data-v="fa">فارسی</button></div></div>
+    <div class="set-row"><span>${icon('sound')} ${t('sound')}</span><label class="tog"><input type="checkbox" data-act="opt" data-k="sound" ${s.sound ? 'checked' : ''}><span></span></label></div>
+    <div class="set-row"><span>${icon('phone')} ${t('haptics')}</span><label class="tog"><input type="checkbox" data-act="opt" data-k="haptics" ${s.haptics ? 'checked' : ''}><span></span></label></div>
+    <div class="set-row"><span>${icon('clock')} ${t('dayStart')}</span><select id="ds">${[0, 1, 2, 3, 4, 5, 6].map(x => `<option value="${x}" ${s.dayStart === x ? 'selected' : ''}>${nf(x).padStart(2, nf(0))}:${nf(0)}${nf(0)}</option>`).join('')}</select></div>
+    <p class="hint">${t('dayStartHint')}</p>
+    <div class="set-row"><span>${icon('goals')} ${t('aimlessSettings')}</span><div class="pen-mini"><button class="qbtn" data-act="pen-step" data-d="-5">−</button><b class="num">${s.goals.aimlessPenaltyXp > 0 ? ltr('−' + nf(s.goals.aimlessPenaltyXp)) : nf(0)}</b><button class="qbtn" data-act="pen-step" data-d="5">+</button></div></div>
+    <p class="hint">${t('aimlessHint')}</p>
+  </section>
+  <section class="card"><div class="card-h"><h2>${t('cleanStreaks')}</h2></div><div class="chk-grid">
+    ${[...HABITS, ...s.custom.filter(c => c.bad)].map(it => `<label class="chk"><input type="checkbox" data-act="trackset" data-id="${it.id}" ${s.tracked.includes(it.id) ? 'checked' : ''}><span>${it.emoji} ${esc(L(it))}</span></label>`).join('')}</div></section>
+  <section class="card"><div class="card-h"><h2>${t('custom')}</h2><button class="link" data-act="custom">${icon('plus')} ${t('addCustom')}</button></div>
+    ${s.custom.length ? s.custom.map(c => `<div class="row"><span class="r-emo">${esc(c.emoji)}</span><div class="r-main"><div class="r-n">${esc(c.name)}</div><div class="r-s">${L(E.skill(c.skill))} · ${rateText(c)}</div></div><button class="r-del" data-act="del-custom" data-id="${c.id}">${icon('trash')}</button></div>`).join('') : `<p class="muted">${t('noCustom')}</p>`}</section>
+  <section class="card"><div class="card-h"><h2>${t('backup')}</h2><span class="muted small">${t('lastBackup', { d: lb })}</span></div>
+    <div class="btns"><button class="btn-primary sm" data-act="export">${icon('download')} ${t('exportData')}</button><label class="btn-ghost">${icon('upload')} ${t('importData')}<input type="file" accept="application/json,.json" id="imp" hidden></label></div>
+    <p class="hint">${t('about')}<br>${t('installHint')}</p></section>
+  <section class="card danger-zone"><div class="card-h"><h2>${t('danger')}</h2></div><button class="btn-ghost danger" data-act="reset">${icon('trash')} ${t('reset')}</button></section>
+  <p class="ver num">Life RPG v${E.APP_VERSION}</p>`;
+  return h;
+}
+function openCustomSheet(skillId = 'body', bad = false) {
+  openSheet(`<h2 class="sh-title">${t('addCustom')}</h2>
+    <label class="fld"><span>${t('customName')}</span><input id="cn" maxlength="40"></label>
+    <div class="fld-row"><label class="fld"><span>${t('emoji')}</span><input id="ce" value="${bad ? '💀' : '⭐'}" maxlength="4"></label>
+    <label class="fld"><span>${t('xpPerUnit')}</span><input id="cx" type="number" inputmode="numeric" value="${bad ? 50 : 5}" min="1"></label></div>
+    <div class="fld-row"><label class="fld"><span>${t('skill')}</span><select id="cs">${SKILLS.map(s => `<option value="${s.id}" ${s.id === skillId ? 'selected' : ''}>${L(s)}</option>`).join('')}</select></label>
+    <label class="fld"><span>${t('unit')}</span><select id="cu">${['min', 'reps', 'times', 'hours', 'once'].map(u => `<option value="${u}">${u === 'once' ? t('once') : t('unit_' + u)}</option>`).join('')}</select></label></div>
+    <label class="tog"><input type="checkbox" id="cb" ${bad ? 'checked' : ''}><span></span>${t('isBad')}</label>
+    <button class="btn-primary" data-act="save-custom">${t('save')}</button>`);
+}
+
+// ---------------- Modals: welcome + weekly report ----------------
+function welcome() {
+  return overlay(`<div class="ov-bg"></div><div class="ov-box welcome" style="${tierStyle(1)}">
+    <div class="ov-av">${avatarSVG({ tier: 1, size: 150, badge: t('lv') + ' ' + nf(1) })}</div>
+    <h1 class="wl-title">${t('welcomeTitle')}</h1><p class="wl-body">${t('welcomeBody')}</p>
+    <label class="fld"><span>${t('name')}</span><input id="wn" maxlength="24" placeholder="Ali"></label>
+    <div class="seg sm"><button class="on" data-wl="en">English</button><button data-wl="fa">فارسی</button></div>
+    <button class="btn-primary" data-close id="wstart">${t('start')}</button></div>`, 'welcome-ov');
+}
+function weeklyReport() {
+  const ws = E.weekStartKey(E.todayKey()); if (S().lastWeekShown === ws) return;
+  const lws = E.addDays(ws, -7); const w = weekData(lws);
+  const had = w.pos || w.neg; S().lastWeekShown = ws; E.save();
+  if (!had) return;
+  overlay(`<div class="ov-bg" data-close></div><div class="ov-panel"><div class="panel-h"><h2>📊 ${t('weekReport')}</h2><button class="icon-btn" data-close>${icon('x')}</button></div>
+    ${weekCard(w, weekData(E.addDays(lws, -7)), t('lastWeek'))}<button class="btn-primary" data-close>${t('continue')}</button></div>`, 'panel');
+}
+
+// ---------------- Events ----------------
+app.addEventListener('click', async ev => {
+  const el = ev.target.closest('[data-tab],[data-log],[data-act],[data-wl],[data-layer]'); if (!el) return;
+  if (el.dataset.tab) { sfx.tap(); return go(el.dataset.tab); }
+  if (el.dataset.log) { sfx.tap(); haptic(8); return openLogSheet(el.dataset.log); }
+  if (el.dataset.wl) { S().lang = el.dataset.wl; E.save(); applyLang(); render();
+    const box = el.closest('.ov'); box.querySelector('.wl-title').textContent = t('welcomeTitle'); box.querySelector('.wl-body').textContent = t('welcomeBody');
+    box.querySelector('#wstart').textContent = t('start'); box.querySelector('.fld span').textContent = t('name');
+    box.querySelectorAll('[data-wl]').forEach(b => b.classList.toggle('on', b === el)); return; }
+  const a = el.dataset.act, s = S();
+  if (el.dataset.layer) { sfx.tap(); return focusLayerCard(el.dataset.layer); }
+  if (await handleGoalAction(a, el)) return;
+  switch (a) {
+    case 'close-sheet': return closeSheet();
+    case 'q-step': { const it = E.item(sheetState.id); const step = it.unit === 'min' || it.unit === 'reps' ? 5 : 1; sheetState.q = Math.max(1, sheetState.q + step * +el.dataset.d); haptic(5); return updatePreview(); }
+    case 'q-set': sheetState.q = +el.dataset.v; haptic(5); return updatePreview();
+    case 'back': sheetState.back = +el.dataset.v; return updatePreview();
+    case 'track': { const id = sheetState.id; s.tracked = el.checked ? [...new Set([...s.tracked, id])] : s.tracked.filter(x => x !== id); E.save(); return; }
+    case 'do-log': return doLog(el);
+    case 'logtab': logTab = el.dataset.v; return render();
+    case 'ladder': return ladder();
+    case 'go-settings': return go('settings');
+    case 'claim-clean': { const before = E.snapshot(); const got = E.claimClean(E.todayKey()); E.save(); render(); if (got.length) { sfx.coin(); haptic(30); const r = el.getBoundingClientRect(); burst(r.left + r.width / 2, r.top); }
+      const after = E.snapshot(); if (after.level > before.level) levelOverlay(before, after); return; }
+    case 'del': { if (!confirm(t('confirmDelete'))) return; const e = s.events.find(x => x.id === el.dataset.id); if (e) undoEvent(e); return; }
+    case 'more': histDays += 14; return render();
+    case 'lang': s.lang = el.dataset.v; E.save(); applyLang(); return render();
+    case 'opt': s[el.dataset.k] = el.checked; E.save(); setFx({ sound: s.sound, haptics: s.haptics }); return;
+    case 'trackset': { const id = el.dataset.id; s.tracked = el.checked ? [...new Set([...s.tracked, id])] : s.tracked.filter(x => x !== id); E.save(); return; }
+    case 'rm-photo': s.photo = null; E.save(); return render();
+    case 'custom': return openCustomSheet(el.dataset.skill || 'body', !!el.dataset.bad);
+    case 'save-custom': {
+      const name = document.getElementById('cn').value.trim(); if (!name) return document.getElementById('cn').focus();
+      const bad = document.getElementById('cb').checked, unit = document.getElementById('cu').value;
+      const xp = Math.max(1, Math.min(5000, Math.abs(parseInt(document.getElementById('cx').value) || 1)));
+      s.custom.push({ id: 'c_' + Date.now().toString(36), custom: true, name, emoji: document.getElementById('ce').value.trim() || '⭐', skill: document.getElementById('cs').value,
+        unit, xp: bad ? -xp : xp, def: UNIT_CHIPS[unit][2] || UNIT_CHIPS[unit][0] || 1, bad });
+      E.save(); closeSheet(); return render(); }
+    case 'del-custom': if (!confirm(t('del') + '?')) return; s.custom = s.custom.filter(c => c.id !== el.dataset.id); s.tracked = s.tracked.filter(x => x !== el.dataset.id); E.save(); return render();
+    case 'export': return doExport();
+    case 'reset': { const v = prompt(t('resetConfirm')); if (v === 'RESET') { E.resetAll(); applyLang(); render(); } return; }
+  }
+});
+app.addEventListener('change', ev => {
+  const el = ev.target, s = S();
+  if (el.id === 'nm') { s.name = el.value.trim(); E.save(); }
+  if (el.id === 'ds') { s.dayStart = +el.value; E.save(); render(); }
+  if (el.id === 'photo' && el.files[0]) loadPhoto(el.files[0]);
+  if (el.id === 'imp' && el.files[0]) doImport(el.files[0]);
+});
+function loadPhoto(file) {
+  const img = new Image(); const url = URL.createObjectURL(file);
+  img.onload = () => { const c = document.createElement('canvas'); const n = 320; c.width = c.height = n; const g = c.getContext('2d');
+    const m = Math.min(img.width, img.height); g.drawImage(img, (img.width - m) / 2, (img.height - m) / 2, m, m, 0, 0, n, n);
+    S().photo = c.toDataURL('image/jpeg', .85); URL.revokeObjectURL(url); E.save(); render(); };
+  img.src = url;
+}
+function doExport() {
+  const blob = new Blob([E.exportJSON()], { type: 'application/json' });
+  const name = 'life-rpg-backup-' + E.todayKey() + '.json';
+  const file = new File([blob], name, { type: 'application/json' });
+  const finish = () => { S().lastBackup = Date.now(); E.save(); render(); };
+  if (navigator.canShare && navigator.canShare({ files: [file] }) && /Android|iPhone|iPad/i.test(navigator.userAgent)) {
+    navigator.share({ files: [file], title: name }).then(finish).catch(() => {});
+    return;
+  }
+  const a = document.createElement('a'); a.href = URL.createObjectURL(blob); a.download = name; document.body.appendChild(a); a.click();
+  setTimeout(() => { URL.revokeObjectURL(a.href); a.remove(); }, 1000); finish();
+}
+function doImport(file) {
+  const fr = new FileReader();
+  fr.onload = () => {
+    let st; try { st = E.parseBackup(fr.result); } catch (e) { alert(t('importBad')); return; }
+    if (!confirm(t('importConfirm'))) return;
+    E.replaceState(st); setFx({ sound: S().sound, haptics: S().haptics }); applyLang(); render();
+    toast(`<span class="t-ic">✅</span><div><b>${t('importOk')}</b><span class="num">${nf(S().events.length)} ${t('logs')}</span></div>`, 'up');
+  };
+  fr.readAsText(file);
+}
+
+
+// ---------------- Goals / Forcefield ----------------
+const LAYER_EMOJI = { vision: '🔭', anti: '⛓️', mission: '🎯', boss: '👹', levers: '🕹️', rules: '📏' };
+const layerColor = id => E.LAYER_COLORS[id];
+const lstyle = id => { const [a, b] = layerColor(id); return '--lc:' + a + ';--lc2:' + b; };
+const xpDay = n => ltr('−' + nf(n) + ' XP') + t('perDay');
+let focusLayer = null;
+
+// Concentric forcefield: ring 0 (outer) = Vision ... ring 5 (inner) = Constraints
+function forcefieldSVG(size = 320, opts = {}) {
+  const n = E.forcefieldCount(), uid2 = 'ff' + Math.random().toString(36).slice(2, 7);
+  const cx = 160, cy = 160;
+  let s = '<svg class="ff ' + (n ? 'on' : 'off') + ' ' + (opts.cls || '') + '" viewBox="0 0 320 320" width="' + size + '" height="' + size + '" role="img" aria-label="forcefield">';
+  s += '<defs><radialGradient id="' + uid2 + 'bg"><stop offset="0" stop-color="' + (n ? '#2a1b5e' : '#2a0d18') + '" stop-opacity=".9"/><stop offset="1" stop-color="#07060f" stop-opacity="0"/></radialGradient>' +
+    E.LAYERS.map(id => { const [a, b] = layerColor(id); return '<linearGradient id="' + uid2 + id + '" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="' + a + '"/><stop offset="1" stop-color="' + b + '"/></linearGradient>'; }).join('') +
+    '<filter id="' + uid2 + 'glow" x="-30%" y="-30%" width="160%" height="160%"><feGaussianBlur stdDeviation="4" result="b"/><feMerge><feMergeNode in="b"/><feMergeNode in="SourceGraphic"/></feMerge></filter></defs>';
+  s += '<circle cx="160" cy="160" r="158" fill="url(#' + uid2 + 'bg)"/>';
+  // energy field behind filled rings
+  E.LAYERS.forEach((id, i) => {
+    const r = 146 - i * 20, on = E.layerFilled(id), [c1] = layerColor(id);
+    const sel = focusLayer === id ? ' sel' : '';
+    if (on) {
+      s += '<circle class="ff-halo" cx="' + cx + '" cy="' + cy + '" r="' + r + '" fill="none" stroke="' + c1 + '" stroke-width="16" opacity=".28" filter="url(#' + uid2 + 'glow)"/>';
+      s += '<circle class="ff-ring on' + sel + '" cx="' + cx + '" cy="' + cy + '" r="' + r + '" fill="none" stroke="url(#' + uid2 + id + ')" stroke-width="11"/>';
+      s += '<circle class="ff-flow" cx="' + cx + '" cy="' + cy + '" r="' + r + '" fill="none" stroke="#fff" stroke-opacity=".55" stroke-width="2" stroke-dasharray="3 26" style="animation-duration:' + (14 + i * 4) + 's;animation-direction:' + (i % 2 ? 'reverse' : 'normal') + '"/>';
+    } else {
+      s += '<circle class="ff-ring' + sel + '" cx="' + cx + '" cy="' + cy + '" r="' + r + '" fill="none" stroke="rgba(255,255,255,.13)" stroke-width="7" stroke-dasharray="2 7" stroke-linecap="round"/>';
+    }
+    if (sel) s += '<circle cx="' + cx + '" cy="' + cy + '" r="' + (r + 9) + '" fill="none" stroke="#fff" stroke-opacity=".8" stroke-width="1.2"/>';
+    // number badge at the top of each ring
+    s += '<g class="ff-num ' + (on ? 'on' : '') + '"><circle cx="' + cx + '" cy="' + (cy - r) + '" r="8.5" fill="' + (on ? c1 : '#15132a') + '" stroke="' + (on ? '#fff' : 'rgba(255,255,255,.25)') + '" stroke-width="1.2"/>' +
+      '<text x="' + cx + '" y="' + (cy - r + 3.6) + '" text-anchor="middle" fill="' + (on ? '#0a0716' : '#8b8db0') + '">' + nf(i + 1) + '</text></g>';
+    if (!opts.mini) s += '<circle class="ff-hit" data-layer="' + id + '" cx="' + cx + '" cy="' + cy + '" r="' + r + '" fill="none" stroke="transparent" stroke-width="19"/>';
+  });
+  // core
+  s += '<circle cx="160" cy="160" r="36" fill="#0b0a18" stroke="' + (n === 6 ? '#fde047' : n ? 'rgba(255,255,255,.25)' : 'rgba(244,63,94,.5)') + '" stroke-width="2"/>';
+  if (!opts.mini) {
+    s += '<text class="ff-core num" x="160" y="166" text-anchor="middle" fill="' + (n ? '#fff' : '#fb7185') + '">' + nf(n) + '<tspan class="ff-core-s" fill="#8b8db0">/' + nf(6) + '</tspan></text>';
+    s += '<text class="ff-core-l" x="160" y="182" text-anchor="middle" fill="#8b8db0">' + esc(t('gStrength').toUpperCase()) + '</text>';
+  } else {
+    s += '<text class="ff-core mini num" x="160" y="172" text-anchor="middle" fill="' + (n ? '#fff' : '#fb7185') + '">' + nf(n) + '/' + nf(6) + '</text>';
+  }
+  s += '</svg>';
+  return s;
+}
+function aimlessBanner(compact = false) {
+  const amt = S().goals.aimlessPenaltyXp;
+  return '<section class="aimless ' + (compact ? 'compact' : '') + '" data-aimless>' +
+    '<div class="aimless-ic">' + icon('warn') + '</div>' +
+    '<div class="aimless-main"><div class="aimless-t"><span>' + esc(t('aimlessTitle')) + '</span>' + (amt > 0 ? '<b class="num">' + xpDay(amt) + '</b>' : '') + '</div>' +
+    '<div class="aimless-s">' + esc(amt > 0 ? t('aimlessSub', { x: xpDay(amt) }) : t('gSub')) + '</div></div>' +
+    '<button class="aimless-btn" data-act="go-goals">' + esc(t('setGoals')) + '</button></section>';
+}
+function bossDaysLeft() {
+  const d = S().goals.boss.date; if (!d) return null;
+  return E.daysBetween(E.todayKey(), d);
+}
+function bossDueText() {
+  const n = bossDaysLeft(); if (n === null) return '';
+  if (n > 0) return t('daysLeft', { n: nf(n) });
+  if (n === 0) return t('dueToday');
+  return t('overdue', { n: nf(-n) });
+}
+// Home HUD pinned card
+function pinnedMission() {
+  const g = S().goals, n = E.forcefieldCount();
+  if (n === 0) return aimlessBanner();
+  const m = (g.mission.text || '').trim(), b = (g.boss.name || '').trim();
+  const levers = g.levers.length, done = E.leversDoneToday();
+  const due = bossDueText();
+  let h = '<section class="card pinned" data-pinned><div class="pin-top"><button class="pin-ff" data-act="go-goals" aria-label="forcefield">' + forcefieldSVG(92, { mini: true }) + '</button>' +
+    '<div class="pin-main"><div class="pin-k">' + icon('target') + ' ' + esc(t('pinnedTitle')) + '<span class="pin-str num">' + nf(n) + '/' + nf(6) + '</span></div>';
+  h += '<button class="pin-mission" data-act="go-goals" data-focus="mission"><small>' + esc(t('R_mission')) + '</small><b class="' + (m ? '' : 'empty') + '">' + esc(m || t('noMission')) + '</b></button>';
+  h += '</div></div>';
+  h += '<button class="pin-boss" data-act="go-goals" data-focus="boss"><span class="pin-boss-ic">👹</span><span class="pin-boss-m"><small>' + esc(t('R_boss')) + '</small><b class="' + (b ? '' : 'empty') + '">' + esc(b || t('noBoss')) + '</b></span>' +
+    (b && due ? '<em class="num ' + (E.daysBetween(E.todayKey(), g.boss.date) < 0 ? 'neg' : '') + '">' + esc(due) + '</em>' : '') + '</button>';
+  h += '<div class="pin-rings">' + E.LAYERS.map((id, i) => '<button class="pin-dot ' + (E.layerFilled(id) ? 'on' : '') + '" style="' + lstyle(id) + '" data-act="go-goals" data-focus="' + id + '" title="' + esc(t('L_' + id)) + '"><i>' + nf(i + 1) + '</i><span>' + esc(t('L_' + id)) + '</span></button>').join('') + '</div>';
+  if (levers) {
+    h += '<div class="pin-levers"><div class="pin-lv-h"><span>🕹️ ' + esc(t('L_levers')) + '</span><b class="num">' + esc(t('leverDoneToday', { a: nf(done), b: nf(levers) })) + '</b></div>' +
+      g.levers.map(l => { const ok = !!E.leverEvent(l.id); return '<button class="lv-chip ' + (ok ? 'done' : '') + '" data-act="toggle-lever" data-id="' + l.id + '"><i>' + (ok ? icon('check') : '') + '</i><span>' + esc(l.label) + '</span><em class="num">' + xpt(l.xp) + '</em></button>'; }).join('') + '</div>';
+  }
+  return h + '</section>';
+}
+
+function layerHead(id, i) {
+  const on = E.layerFilled(id);
+  return '<div class="ly-h"><span class="ly-n num ' + (on ? 'on' : '') + '">' + nf(i + 1) + '</span><div class="ly-t"><h2>' + esc(t('L_' + id)) + '</h2><small>' + esc(t('R_' + id)) + '</small></div>' +
+    '<span class="ly-emo">' + LAYER_EMOJI[id] + '</span></div><p class="ly-q">“' + esc(t('Q_' + id)) + '”</p>';
+}
+function layerActions(id) {
+  const on = E.layerFilled(id);
+  if (id === 'levers' || id === 'rules') return '';
+  return '<div class="ly-acts"><button class="btn-ghost sm" data-act="edit-layer" data-id="' + id + '">' + icon(on ? 'edit' : 'plus') + ' ' + esc(on ? t('edit') : t('setIt')) + '</button>' +
+    (on ? '<button class="btn-ghost sm danger" data-act="clear-layer" data-id="' + id + '">' + esc(t('clear')) + '</button>' : '') + '</div>';
+}
+function renderGoals() {
+  const g = S().goals, st = E.stats(), n = E.forcefieldCount();
+  let h = '<header class="page-h"><h1>' + esc(t('tabGoals')) + '</h1>' + miniLevel(st) + '</header>';
+  h += '<section class="ff-hero ' + (n ? 'on' : 'off') + '"><div class="ff-wrap">' + forcefieldSVG(Math.min(330, 360)) + '</div>' +
+    '<div class="ff-legend">' + E.LAYERS.map((id, i) => '<button class="ff-lg ' + (E.layerFilled(id) ? 'on' : '') + ' ' + (focusLayer === id ? 'sel' : '') + '" style="' + lstyle(id) + '" data-act="focus-layer" data-id="' + id + '"><i class="num">' + nf(i + 1) + '</i><span>' + esc(t('L_' + id)) + '</span></button>').join('') + '</div>' +
+    '<p class="ff-hint">' + esc(t('gTapHint')) + '</p></section>';
+  if (n === 0) h += aimlessBanner(true);
+  E.LAYERS.forEach((id, i) => {
+    const on = E.layerFilled(id);
+    h += '<section class="card layer ' + (on ? 'on' : 'off') + ' ' + (focusLayer === id ? 'focus' : '') + '" id="layer-' + id + '" style="' + lstyle(id) + '" data-layer-card="' + id + '">' + layerHead(id, i);
+    if (id === 'vision' || id === 'anti' || id === 'mission') {
+      const o = g[id];
+      h += on ? '<div class="ly-text" dir="auto">' + esc(o.text) + '</div>' + ((o.notes || '').trim() ? '<div class="ly-notes" dir="auto">' + esc(o.notes).replace(/\n/g, '<br>') + '</div>' : '')
+        : '<div class="ly-empty">' + esc(t('E_' + id)) + '</div>';
+      h += layerActions(id);
+    } else if (id === 'boss') {
+      const b = g.boss;
+      if (on) {
+        const due = bossDueText();
+        h += '<div class="boss-card"><div class="boss-name" dir="auto">' + esc(b.name) + '</div><div class="boss-meta">' +
+          (b.date ? '<span class="num ' + (bossDaysLeft() < 0 ? 'neg' : '') + '">📅 ' + esc(dateFmt(E.keyToDate(b.date), { month: 'short', day: 'numeric', year: 'numeric' })) + ' · ' + esc(due) + '</span>' : '') +
+          '<span class="num pos">🏆 ' + xpt(b.reward ?? 250) + '</span></div>' +
+          ((b.notes || '').trim() ? '<div class="ly-notes" dir="auto">' + esc(b.notes).replace(/\n/g, '<br>') + '</div>' : '') + '</div>' +
+          '<button class="btn-primary boss-btn" data-act="defeat-boss">' + icon('swords') + ' ' + esc(t('defeatBoss')) + '</button>';
+      } else h += '<div class="ly-empty">' + esc(t('E_boss')) + '</div>';
+      h += layerActions('boss');
+      if (g.victories.length) {
+        h += '<div class="vict"><div class="vict-h">🏆 ' + esc(t('bossesDefeated')) + ': <b class="num">' + nf(g.victories.length) + '</b></div>' +
+          g.victories.slice(-5).reverse().map(v => '<div class="vict-row"><span dir="auto">' + esc(v.name) + '</span><small class="num">' + esc(dateFmt(new Date(v.t), { month: 'short', day: 'numeric' })) + '</small><b class="num pos">' + xpt(v.xp) + '</b></div>').join('') + '</div>';
+      }
+    } else if (id === 'levers') {
+      if (!g.levers.length) h += '<div class="ly-empty">' + esc(t('E_levers')) + '</div>';
+      else {
+        h += '<div class="muted small lv-count num">' + esc(t('leverDoneToday', { a: nf(E.leversDoneToday()), b: nf(g.levers.length) })) + '</div>';
+        h += g.levers.map(l => { const ok = !!E.leverEvent(l.id);
+          return '<div class="lv-row ' + (ok ? 'done' : '') + '"><button class="lv-check" data-act="toggle-lever" data-id="' + l.id + '" aria-label="toggle">' + (ok ? icon('check') : '') + '</button>' +
+            '<button class="lv-label" data-act="toggle-lever" data-id="' + l.id + '" dir="auto">' + esc(l.label) + '</button><b class="num pos">' + xpt(l.xp) + '</b>' +
+            '<button class="r-del" data-act="edit-lever" data-id="' + l.id + '">' + icon('edit') + '</button><button class="r-del" data-act="del-lever" data-id="' + l.id + '">' + icon('trash') + '</button></div>'; }).join('');
+      }
+      h += '<div class="ly-acts"><button class="btn-ghost sm" data-act="edit-lever">' + icon('plus') + ' ' + esc(t('addLever')) + '</button></div>';
+    } else if (id === 'rules') {
+      if (!g.rules.length) h += '<div class="ly-empty">' + esc(t('E_rules')) + '</div>';
+      else h += '<ol class="rules">' + g.rules.map((r, j) => '<li><i class="num">' + nf(j + 1) + '</i><span dir="auto">' + esc(r.text) + '</span>' +
+        '<button class="r-del" data-act="edit-rule" data-id="' + r.id + '">' + icon('edit') + '</button><button class="r-del" data-act="del-rule" data-id="' + r.id + '">' + icon('trash') + '</button></li>').join('') + '</ol>';
+      h += '<div class="ly-acts"><button class="btn-ghost sm" data-act="edit-rule">' + icon('plus') + ' ' + esc(t('addRule')) + '</button></div>';
+    }
+    h += '</section>';
+  });
+  h += '<section class="card set"><div class="card-h"><h2>' + icon('warn') + ' ' + esc(t('aimlessSettings')) + '</h2></div>' +
+    '<div class="pen-row"><button class="qbtn" data-act="pen-step" data-d="-5">−</button><div class="pen-val num">' + (g.aimlessPenaltyXp > 0 ? ltr('−' + nf(g.aimlessPenaltyXp)) : nf(0)) + ' <small>XP' + esc(t('perDay')) + '</small></div><button class="qbtn" data-act="pen-step" data-d="5">+</button></div>' +
+    '<p class="hint">' + esc(t('aimlessHint')) + '</p></section>';
+  return h;
+}
+function focusLayerCard(id) {
+  focusLayer = id; render();
+  const el = document.getElementById('layer-' + id);
+  if (el) { el.scrollIntoView({ behavior: 'smooth', block: 'center' }); }
+  setTimeout(() => { focusLayer = null; document.querySelectorAll('.focus,.sel').forEach(x => x.classList.remove('focus', 'sel')); }, 2200);
+}
+function openLayerSheet(id) {
+  const g = S().goals;
+  let body = '<h2 class="sh-title" style="' + lstyle(id) + '"><span class="ly-emo">' + LAYER_EMOJI[id] + '</span> ' + esc(t('L_' + id)) + ' <small>· ' + esc(t('R_' + id)) + '</small></h2><p class="ly-q">“' + esc(t('Q_' + id)) + '”</p>';
+  if (id === 'boss') {
+    const b = g.boss;
+    body += '<label class="fld"><span>' + esc(t('bossName')) + '</span><input id="g-name" maxlength="120" value="' + esc(b.name) + '"></label>' +
+      '<div class="fld-row"><label class="fld"><span>' + esc(t('targetDate')) + '</span><input id="g-date" type="date" value="' + esc(b.date || '') + '"></label>' +
+      '<label class="fld"><span>' + esc(t('rewardOnDefeat')) + '</span><input id="g-reward" type="number" inputmode="numeric" min="0" max="10000" value="' + (b.reward ?? 250) + '"></label></div>' +
+      '<label class="fld"><span>' + esc(t('notesOpt')) + '</span><textarea id="g-notes" rows="3" maxlength="1000">' + esc(b.notes || '') + '</textarea></label>';
+  } else {
+    const o = g[id];
+    body += '<label class="fld"><span>' + esc(t('statement')) + '</span><textarea id="g-text" rows="4" maxlength="600" placeholder="' + esc(t('E_' + id)) + '">' + esc(o.text) + '</textarea></label>' +
+      '<label class="fld"><span>' + esc(t('notesOpt')) + '</span><textarea id="g-notes" rows="3" maxlength="1500">' + esc(o.notes || '') + '</textarea></label>';
+  }
+  body += '<button class="btn-primary" data-act="save-layer" data-id="' + id + '">' + esc(t('save')) + '</button>';
+  openSheet(body, 'goal-sheet');
+  setTimeout(() => document.querySelector('.goal-sheet textarea, .goal-sheet input')?.focus(), 350);
+}
+function openLeverSheet(id) {
+  const l = id ? S().goals.levers.find(x => x.id === id) : null;
+  const xp = l ? l.xp : 25;
+  openSheet('<h2 class="sh-title">🕹️ ' + esc(l ? t('edit') + ' · ' + t('leverLabel') : t('addLever')) + '</h2>' +
+    '<label class="fld"><span>' + esc(t('leverLabel')) + '</span><input id="lv-label" maxlength="80" value="' + esc(l ? l.label : '') + '"></label>' +
+    '<label class="fld"><span>' + esc(t('reward')) + '</span><input id="lv-xp" type="number" inputmode="numeric" min="0" max="1000" value="' + xp + '"></label>' +
+    '<div class="qchips">' + [10, 15, 25, 40, 50, 75, 100].map(c => '<button class="qchip ' + (c === xp ? 'on' : '') + '" data-act="lv-xp" data-v="' + c + '">' + xpt(c) + '</button>').join('') + '</div>' +
+    '<button class="btn-primary" data-act="save-lever" data-id="' + (id || '') + '">' + esc(t('save')) + '</button>', 'goal-sheet');
+}
+function openRuleSheet(id) {
+  const r = id ? S().goals.rules.find(x => x.id === id) : null;
+  openSheet('<h2 class="sh-title">📏 ' + esc(r ? t('edit') + ' · ' + t('L_rules') : t('addRule')) + '</h2>' +
+    '<label class="fld"><span>' + esc(t('ruleText')) + '</span><textarea id="rl-text" rows="3" maxlength="300">' + esc(r ? r.text : '') + '</textarea></label>' +
+    '<button class="btn-primary" data-act="save-rule" data-id="' + (id || '') + '">' + esc(t('save')) + '</button>', 'goal-sheet');
+}
+// shared XP feedback for goal actions; returns true if a level changed
+async function goalFeedback(e, btn, before) {
+  const after = E.snapshot();
+  E.trackLevelFlags(before, after);
+  const ach = E.checkAchievements();
+  E.save(); render();
+  if (e && btn) {
+    const r = btn.getBoundingClientRect(), cx = r.left + r.width / 2, cy = r.top + r.height / 2;
+    if (e.x >= 0) { sfx.log(); haptic(25); floatText(cx, cy, xpt(e.x), 'pos'); burst(cx, cy); }
+  }
+  if (e) xpToast(e, before, after);
+  if (after.level !== before.level) { await new Promise(res => setTimeout(res, 650)); await levelOverlay(before, after); }
+  ach.forEach((a, i) => setTimeout(() => { sfx.coin(); toast('<span class="t-ic">' + a.icon + '</span><div><b>' + esc(t('achUnlocked')) + '</b><span>' + esc(a[getLang()][0]) + '</span></div>', 'ach', 4200); }, 400 + i * 600));
+}
+function bossVictoryOverlay(name, xp) {
+  sfx.up(); haptic([40, 60, 40, 60, 160]); setTimeout(() => confetti(['#fb923c', '#facc15', '#f472b6', '#fff']), 200);
+  return overlay('<div class="ov-bg"></div><div class="ov-rays"></div><div class="ov-box" style="--t1:#fb923c;--t2:#facc15">' +
+    '<div class="ov-kick">' + esc(t('bossDefeated')) + '</div><div class="boss-skull">👹</div>' +
+    '<div class="ov-rank" dir="auto">' + esc(name) + '</div>' +
+    '<div class="ov-lv num"><span class="new">' + xpt(xp) + '</span></div>' +
+    '<div class="ov-msg">🏆 ' + esc(t('bossesDefeated')) + ': ' + nf(S().goals.victories.length) + '</div>' +
+    '<button class="btn-primary" data-close>' + esc(t('continue')) + '</button></div>', 'up boss-ov');
+}
+function penaltyNotice(p) {
+  if (!p) return;
+  setTimeout(() => toast('<span class="t-ic">🧭</span><div><b>' + esc(t('penaltyApplied')) + '</b><span>' + esc(t('penaltyDays', { n: nf(p.days) })) + '</span></div><b class="num neg">' + xpt(-p.xp) + '</b>', 'down', 6000), 800);
+}
+// returns true if handled
+async function handleGoalAction(a, el) {
+  const g = S().goals;
+  switch (a) {
+    case 'go-goals': {
+      const f = el.dataset.focus; go('goals');
+      if (f) setTimeout(() => focusLayerCard(f), 60);
+      return true; }
+    case 'focus-layer': focusLayerCard(el.dataset.id); return true;
+    case 'edit-layer': openLayerSheet(el.dataset.id); return true;
+    case 'save-layer': {
+      const id = el.dataset.id, beforeN = E.forcefieldCount();
+      if (id === 'boss') {
+        g.boss.name = document.getElementById('g-name').value.trim();
+        g.boss.date = document.getElementById('g-date').value || '';
+        g.boss.reward = Math.max(0, Math.min(10000, Math.round(+document.getElementById('g-reward').value || 0)));
+        g.boss.notes = document.getElementById('g-notes').value.trim();
+      } else {
+        g[id].text = document.getElementById('g-text').value.trim();
+        g[id].notes = document.getElementById('g-notes').value.trim();
+      }
+      E.migrateGoals(); E.save(); closeSheet(); render();
+      sfx.coin(); haptic(20);
+      if (E.forcefieldCount() > beforeN) toast('<span class="t-ic">🛡️</span><div><b>' + esc(t('layerOn')) + '</b><span>' + esc(t('L_' + id)) + ' · ' + nf(E.forcefieldCount()) + '/' + nf(6) + '</span></div>', 'up');
+      return true; }
+    case 'clear-layer': {
+      const id = el.dataset.id; if (!confirm(t('clearConfirm'))) return true;
+      if (id === 'boss') g.boss = { name: '', date: '', reward: g.boss.reward ?? 250, notes: '' }; else g[id] = { text: '', notes: '' };
+      E.migrateGoals(); E.save(); render(); return true; }
+    case 'defeat-boss': {
+      if (!(g.boss.name || '').trim() || !confirm(t('defeatConfirm'))) return true;
+      const name = g.boss.name, before = E.snapshot();
+      const e = E.defeatBoss(); E.save();
+      await bossVictoryOverlay(name, e.x);
+      await goalFeedback(e, null, before);
+      return true; }
+    case 'toggle-lever': {
+      const before = E.snapshot();
+      const res = E.toggleLever(el.dataset.id); if (!res) return true;
+      if (res.undone) { E.save(); render(); toast('<span class="t-ic">↩️</span><div><b>' + esc(t('undone')) + '</b><span dir="auto">' + esc(res.e.n) + '</span></div>', ''); return true; }
+      E.reconcile(E.todayKey());
+      await goalFeedback(res.e, el, before); return true; }
+    case 'edit-lever': openLeverSheet(el.dataset.id); return true;
+    case 'lv-xp': { const inp = document.getElementById('lv-xp'); if (inp) inp.value = el.dataset.v; document.querySelectorAll('.goal-sheet .qchip').forEach(c => c.classList.toggle('on', c === el)); return true; }
+    case 'save-lever': {
+      const label = document.getElementById('lv-label').value.trim(); if (!label) return document.getElementById('lv-label').focus(), true;
+      const xp = Math.max(0, Math.min(1000, Math.round(+document.getElementById('lv-xp').value || 0)));
+      const id = el.dataset.id;
+      if (id) { const l = g.levers.find(x => x.id === id); if (l) { l.label = label; l.xp = xp; } } else E.addLever(label, xp);
+      E.migrateGoals(); E.save(); closeSheet(); render(); sfx.coin(); return true; }
+    case 'del-lever': if (!confirm(t('deleteConfirm'))) return true; E.deleteLever(el.dataset.id); E.save(); render(); return true;
+    case 'edit-rule': openRuleSheet(el.dataset.id); return true;
+    case 'save-rule': {
+      const text = document.getElementById('rl-text').value.trim(); if (!text) return document.getElementById('rl-text').focus(), true;
+      const id = el.dataset.id;
+      if (id) { const r = g.rules.find(x => x.id === id); if (r) r.text = text; } else E.addRule(text);
+      E.migrateGoals(); E.save(); closeSheet(); render(); sfx.coin(); return true; }
+    case 'del-rule': if (!confirm(t('deleteConfirm'))) return true; E.deleteRule(el.dataset.id); E.save(); render(); return true;
+    case 'pen-step': g.aimlessPenaltyXp = Math.max(0, Math.min(500, (g.aimlessPenaltyXp || 0) + +el.dataset.d)); E.save(); render(); return true;
+  }
+  return false;
+}
+
+// ---------------- Boot ----------------
+async function boot() {
+  E.load(); setFx({ sound: S().sound, haptics: S().haptics });
+  shell(); applyLang();
+  E.reconcile(E.todayKey()); E.save();
+  let pen = E.applyAimlessPenalty();
+  render();
+  if (!S().welcomed) {
+    await welcome();
+    const n = document.getElementById('wn'); // removed already; name captured below
+    void n;
+  } else weeklyReport();
+  penaltyNotice(pen);
+  document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') { E.load(); E.reconcile(E.todayKey()); E.save(); const p = E.applyAimlessPenalty(); render(); penaltyNotice(p); } });
+  // catch day rollover (04:00) while the app stays open
+  setInterval(() => { const p = E.applyAimlessPenalty(); if (p) { render(); penaltyNotice(p); } else if (tab === 'home' || tab === 'goals') render(); }, 60000);
+  if ('serviceWorker' in navigator && location.protocol !== 'file:') navigator.serviceWorker.register('sw.js').catch(() => {});
+  if (navigator.storage && navigator.storage.persist) navigator.storage.persist().catch(() => {});
+}
+// capture welcome name before overlay closes
+document.addEventListener('click', ev => {
+  if (ev.target.id === 'wstart') { const v = document.getElementById('wn')?.value.trim(); S().name = v || S().name || 'Ali'; S().welcomed = true; S().created = Date.now(); E.save(); render(); sfx.up(); }
+}, true);
+window.__lifeRPG = { E, render, go };
+boot();

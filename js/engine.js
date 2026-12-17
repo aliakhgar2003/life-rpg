@@ -1,0 +1,307 @@
+// Life RPG — game engine: state, XP math, streaks, quests, achievements
+import { SKILLS, ACTIVITIES, HABITS, RANKS, QUESTS, ACHIEVEMENTS, PRESTIGE_START, PRESTIGE_STEP, SWEEP_BONUS } from './content.js';
+import { roman } from './i18n.js';
+
+const KEY = 'liferpg.v1';
+export const DAY = 86400000;
+export const APP_VERSION = '1.1.0';
+
+export function defaults() {
+  return { v: 1, created: Date.now(), name: '', lang: 'en', sound: true, haptics: true, dayStart: 4, photo: null,
+    events: [], custom: [], ach: {}, tracked: ['porn', 'scroll', 'junk'], lastBackup: 0, lastWeekShown: '', flags: {}, welcomed: false };
+}
+export let S = defaults();
+let C = null;
+const dirty = () => { C = null; };
+export function load() {
+  try { const raw = localStorage.getItem(KEY); if (raw) S = Object.assign(defaults(), JSON.parse(raw)); } catch (e) { console.error(e); }
+  S.events.sort((a, b) => a.t - b.t);
+  migrateGoals();
+  dirty(); return S;
+}
+export function save() {
+  try { localStorage.setItem(KEY, JSON.stringify(S)); } catch (e) { console.error(e); alert('Storage error: ' + e.message); }
+  dirty();
+}
+export function replaceState(obj) { S = Object.assign(defaults(), obj); S.events.sort((a, b) => a.t - b.t); migrateGoals(); save(); }
+export function resetAll() { const lang = S.lang; S = defaults(); S.lang = lang; S.welcomed = true; migrateGoals(); save(); }
+
+// ---------- XP curves (infinite) ----------
+export const xpForLevel = L => Math.round(100 * Math.pow(L, 1.5));
+export const skillXpForLevel = L => Math.round(50 * Math.pow(L, 1.5));
+export function levelInfo(xp, f = xpForLevel) {
+  if (xp < 0) return { level: 0, into: xp, need: f(1), pct: 0, debt: true };
+  let L = 1, cum = 0;
+  for (;;) { const n = f(L); if (xp < cum + n) return { level: L, into: xp - cum, need: n, cum, pct: (xp - cum) / n }; cum += n; L++; }
+}
+export function cumXp(level, f = xpForLevel) { let c = 0; for (let i = 1; i < level; i++) c += f(i); return c; }
+
+// ---------- Ranks ----------
+export function rankFor(level) {
+  const last = RANKS[RANKS.length - 1];
+  if (level >= PRESTIGE_START) {
+    const n = Math.floor((level - PRESTIGE_START) / PRESTIGE_STEP) + 1;
+    return { idx: RANKS.length - 1 + n, tier: 11, prestige: n, min: PRESTIGE_START + (n - 1) * PRESTIGE_STEP,
+      en: 'Immortal ' + roman(n), fa: 'جاودانه ' + n.toLocaleString('fa-IR'),
+      ten: 'There is no ceiling. Only the next tier.', tfa: 'سقفی وجود نداره. فقط طبقهٔ بعدی.' };
+  }
+  let idx = 0; RANKS.forEach((x, i) => { if (level >= x.min) idx = i; });
+  void last; return { ...RANKS[idx], idx };
+}
+export function nextRank(level) {
+  const r = rankFor(level);
+  if (level >= RANKS[RANKS.length - 1].min) { const n = (r.prestige || 0) + 1; return rankFor(PRESTIGE_START + (n - 1) * PRESTIGE_STEP); }
+  return { ...RANKS[r.idx + 1], idx: r.idx + 1 };
+}
+export function rankLadder() {
+  const out = RANKS.map((r, i) => ({ ...r, idx: i }));
+  for (let n = 1; n <= 3; n++) out.push(rankFor(PRESTIGE_START + (n - 1) * PRESTIGE_STEP));
+  return out;
+}
+
+// ---------- Items ----------
+export function allItems() { return [...ACTIVITIES, ...HABITS, ...S.custom]; }
+export function item(id) { return allItems().find(a => a.id === id); }
+export const skill = id => SKILLS.find(s => s.id === id);
+
+// ---------- Days ----------
+const pad = n => String(n).padStart(2, '0');
+const dk = d => d.getFullYear() + '-' + pad(d.getMonth() + 1) + '-' + pad(d.getDate());
+export function dayKey(ts) { return dk(new Date(ts - (S.dayStart || 0) * 3600000)); }
+export function keyToDate(k) { const [y, m, d] = k.split('-').map(Number); return new Date(y, m - 1, d, 12); }
+export function addDays(k, n) { const d = keyToDate(k); d.setDate(d.getDate() + n); return dk(d); }
+export const todayKey = () => dayKey(Date.now());
+export function weekStartKey(k) { const d = keyToDate(k); d.setDate(d.getDate() - (d.getDay() + 1) % 7); return dk(d); } // weeks start Saturday
+// hour of the "game day" (0..23 shifted by dayStart)
+export function gameHour(ts = Date.now()) { return new Date(ts).getHours(); }
+
+const uid = () => Date.now().toString(36) + Math.random().toString(36).slice(2, 7);
+function insert(e) {
+  const ev = S.events; let i = ev.length;
+  while (i > 0 && ev[i - 1].t > e.t) i--;
+  ev.splice(i, 0, e); dirty();
+}
+export function removeEvent(id) { const i = S.events.findIndex(e => e.id === id); if (i >= 0) { const [e] = S.events.splice(i, 1); dirty(); return e; } }
+
+// ---------- Stats (memoized) ----------
+const emptyDay = () => ({ pos: 0, neg: 0, core: 0, skills: {}, skillPos: {}, skillMin: {}, bad: 0, acts: {}, quests: {}, list: [] });
+const ACTIVE_MIN = 30;
+export function stats() {
+  if (C) return C;
+  let total = 0, gained = 0, lost = 0, goodCount = 0, questCount = 0, sweeps = 0;
+  const skillXp = { body: 0, know: 0, work: 0, mind: 0 }, min = { body: 0, know: 0, work: 0, mind: 0 }, qty = {}, uses = {};
+  const byDay = new Map();
+  for (const e of S.events) {
+    total += e.x;
+    const k = dayKey(e.t); let d = byDay.get(k); if (!d) { d = emptyDay(); byDay.set(k, d); }
+    d.list.push(e);
+    if (e.x >= 0) { d.pos += e.x; gained += e.x; } else { d.neg += e.x; lost += e.x; }
+    if (e.k === 'q') { d.quests[e.a] = e; if (e.a === 'sweep') sweeps++; else questCount++; continue; }
+    if (e.k === 'pen') continue; // aimless penalty: total XP only, not a bad habit, not a skill
+    if (e.k === 'lv' || e.k === 'boss') { if (e.x > 0) { goodCount++; d.core += e.x; } continue; }
+    if (skillXp[e.s] !== undefined) skillXp[e.s] += e.x;
+    d.skills[e.s] = (d.skills[e.s] || 0) + e.x;
+    d.acts[e.a] = (d.acts[e.a] || 0) + e.q;
+    qty[e.a] = (qty[e.a] || 0) + e.q; uses[e.a] = (uses[e.a] || 0) + 1;
+    if (e.x < 0) d.bad++;
+    else { goodCount++; d.core += e.x; d.skillPos[e.s] = 1; if (e.u === 'min') { d.skillMin[e.s] = (d.skillMin[e.s] || 0) + e.q; min[e.s] += e.q; } }
+  }
+  const today = todayKey();
+  const active = k => (byDay.get(k)?.core || 0) >= ACTIVE_MIN;
+  let streak = 0, k = active(today) ? today : addDays(today, -1);
+  while (active(k)) { streak++; k = addDays(k, -1); }
+  let best = 0, run = 0, prev = null;
+  for (const kk of [...byDay.keys()].filter(active).sort()) { run = prev && addDays(prev, 1) === kk ? run + 1 : 1; best = Math.max(best, run); prev = kk; }
+  const lvl = levelInfo(total);
+  const skills = {}; let minSkill = 1e9;
+  for (const s of SKILLS) { const li = levelInfo(Math.max(0, skillXp[s.id]), skillXpForLevel); skills[s.id] = { xp: skillXp[s.id], ...li }; minSkill = Math.min(minSkill, li.level); }
+  // form: last 7 days vs previous 7
+  let n7 = 0, p7 = 0;
+  for (let i = 0; i < 14; i++) { const d = byDay.get(addDays(today, -i)); if (d) { if (i < 7) n7 += d.pos + d.neg; else p7 += d.pos + d.neg; } }
+  let form = 'Steady';
+  if (n7 < 0) form = 'Collapse'; else if (n7 >= 1500 && n7 >= p7) form = 'Fire'; else if (n7 > p7 * 1.15) form = 'Rising'; else if (n7 < p7 * 0.85) form = 'Slipping';
+  C = { total, gained, lost, lvl, level: lvl.level, rank: rankFor(lvl.level), next: nextRank(lvl.level), skills, byDay, streak, bestStreak: best,
+    mult: multFor(today, byDay), goodCount, questCount, sweeps, min, qty, uses, minSkill, form, n7, p7, today: byDay.get(today) || emptyDay() };
+  return C;
+}
+export function dayData(k) { return stats().byDay.get(k) || emptyDay(); }
+function streakEnding(k, byDay) { let n = 0; while ((byDay.get(k)?.core || 0) >= ACTIVE_MIN) { n++; k = addDays(k, -1); } return n; }
+export function multFor(k, byDay = stats().byDay) { return 1 + 0.05 * Math.min(10, streakEnding(addDays(k, -1), byDay)); }
+
+export function cleanStreak(hid) {
+  const occ = S.events.filter(e => e.a === hid).map(e => e.t);
+  const start = Math.min(S.created, S.events[0]?.t ?? S.created), now = Date.now();
+  const cur = Math.floor((now - (occ.length ? occ[occ.length - 1] : start)) / DAY);
+  let best = cur, p = start; for (const o of occ) { best = Math.max(best, Math.floor((o - p) / DAY)); p = o; }
+  return { cur, best, count: occ.length };
+}
+
+// ---------- Logging ----------
+export function preview(it, q, back = 0) {
+  const k = dayKey(Date.now() - back * DAY);
+  const base = it.xp * (it.unit === 'once' ? 1 : q);
+  const m = base > 0 ? multFor(k) : 1;
+  return { base, m, x: Math.round(base * m) };
+}
+export function logActivity(id, q, back = 0) {
+  const it = item(id); if (!it) return null;
+  const t = Date.now() - back * DAY; const p = preview(it, q, back);
+  const e = { id: uid(), t, a: id, q: it.unit === 'once' ? 1 : q, x: p.x, s: it.skill, u: it.unit, m: p.m };
+  if (it.custom) { e.n = it.name; e.em = it.emoji; }
+  insert(e); return e;
+}
+
+// ---------- Quests ----------
+export function questsFor(k) {
+  let h = 2166136261; for (const ch of k) h = Math.imul(h ^ ch.charCodeAt(0), 16777619) >>> 0;
+  const pool = [...QUESTS], out = [], used = new Set();
+  while (out.length < 3 && pool.length) {
+    h = (Math.imul(h, 1103515245) + 12345) >>> 0;
+    const q = pool.splice(h % pool.length, 1)[0];
+    const tag = q.skill || q.act || q.kind; if (used.has(tag)) continue; used.add(tag); out.push(q);
+  }
+  return out;
+}
+export function questProgress(q, d) {
+  switch (q.kind) {
+    case 'skillMin': return d.skillMin[q.skill] || 0;
+    case 'actQty': return d.acts[q.act] || 0;
+    case 'xp': return d.core;
+    case 'skills': return Object.keys(d.skillPos).length;
+    case 'clean': return d.bad === 0 && d.core > 0 ? 1 : 0;
+  }
+  return 0;
+}
+export function cleanClaimable(k) { const d = dayData(k); return k === todayKey() && gameHour() >= 21 && d.bad === 0 && d.core > 0; }
+function dayTs(k) { return k === todayKey() ? Date.now() : keyToDate(k).getTime() + (S.dayStart || 0) * 3600000 + 6 * 3600000; }
+// keeps quest rewards consistent with the day's logs; returns newly completed quests
+export function reconcile(k) {
+  const added = [];
+  const recent = k === todayKey() || k === addDays(todayKey(), -1);
+  const qs = questsFor(k);
+  for (const q of qs) {
+    const d = dayData(k);
+    const ev = d.quests[q.id];
+    const done = questProgress(q, d) >= q.target;
+    if (q.kind === 'clean') { if (ev && d.bad > 0) removeEvent(ev.id); continue; }
+    if (done && !ev && recent) { const e = { id: uid(), t: dayTs(k), a: q.id, q: 1, x: q.reward, s: 'bonus', u: 'once', k: 'q', m: 1 }; insert(e); added.push(q); }
+    else if (!done && ev) removeEvent(ev.id);
+  }
+  const d = dayData(k);
+  const all = qs.every(q => d.quests[q.id]);
+  if (all && !d.quests.sweep && recent) { insert({ id: uid(), t: dayTs(k) + 1, a: 'sweep', q: 1, x: SWEEP_BONUS, s: 'bonus', u: 'once', k: 'q', m: 1 }); added.push({ id: 'sweep', reward: SWEEP_BONUS }); }
+  else if (!all && d.quests.sweep) removeEvent(d.quests.sweep.id);
+  return added;
+}
+export function claimClean(k) {
+  const q = questsFor(k).find(q => q.kind === 'clean'); if (!q || !cleanClaimable(k) || dayData(k).quests[q.id]) return [];
+  insert({ id: uid(), t: Date.now(), a: q.id, q: 1, x: q.reward, s: 'bonus', u: 'once', k: 'q', m: 1 });
+  return [q, ...reconcile(k)];
+}
+
+// ---------- Achievements ----------
+export function checkAchievements() {
+  const st = stats();
+  const s = { ...st, level: st.level, pornBest: cleanStreak('porn').best, phoenix: S.flags.phoenix };
+  const fresh = [];
+  for (const a of ACHIEVEMENTS) if (!S.ach[a.id] && a.check(s)) { S.ach[a.id] = Date.now(); fresh.push(a); }
+  return fresh;
+}
+
+// ---------- Snapshot / diff (for level-up / level-down effects) ----------
+export function snapshot() {
+  const st = stats();
+  return { total: st.total, level: st.level, rankIdx: st.rank.idx, pct: st.lvl.pct, skills: Object.fromEntries(SKILLS.map(s => [s.id, st.skills[s.id].level])) };
+}
+export function trackLevelFlags(before, after) {
+  if (after.level < before.level) S.flags.dropFrom = Math.max(S.flags.dropFrom || 0, before.level);
+  if (after.level > before.level && S.flags.dropFrom && after.level >= S.flags.dropFrom) { S.flags.phoenix = true; S.flags.dropFrom = 0; }
+}
+
+// ---------- Backup ----------
+export function exportJSON() { return JSON.stringify({ app: 'life-rpg', v: 1, exported: new Date().toISOString(), state: S }, null, 1); }
+export function parseBackup(text) {
+  const o = JSON.parse(text);
+  if (!o || o.app !== 'life-rpg' || !o.state || !Array.isArray(o.state.events)) throw new Error('bad');
+  return o.state;
+}
+
+// ---------- Goals / Forcefield ----------
+export const LAYERS = ['vision', 'anti', 'mission', 'boss', 'levers', 'rules'];
+export const LAYER_COLORS = {
+  vision: ['#22d3ee', '#38bdf8'], anti: ['#f43f5e', '#fb7185'], mission: ['#a855f7', '#c084fc'],
+  boss: ['#fb923c', '#f97316'], levers: ['#facc15', '#fde047'], rules: ['#f472b6', '#ec4899'],
+};
+export function goalDefaults() {
+  return { vision: { text: '', notes: '' }, anti: { text: '', notes: '' }, mission: { text: '', notes: '' },
+    boss: { name: '', date: '', reward: 250, notes: '' }, levers: [], rules: [], victories: [],
+    aimlessPenaltyXp: 25, lastAimlessPenaltyDay: null };
+}
+// fills in the goals block for old saves / old backups; never invents goals
+export function migrateGoals() {
+  const d = goalDefaults();
+  const g = S.goals && typeof S.goals === 'object' ? S.goals : {};
+  for (const k of ['vision', 'anti', 'mission', 'boss']) g[k] = Object.assign({}, d[k], g[k] || {});
+  for (const k of ['levers', 'rules', 'victories']) if (!Array.isArray(g[k])) g[k] = [];
+  if (!Number.isFinite(+g.aimlessPenaltyXp) || g.aimlessPenaltyXp == null) g.aimlessPenaltyXp = 25;
+  g.aimlessPenaltyXp = Math.max(0, Math.min(1000, Math.round(+g.aimlessPenaltyXp)));
+  // first run of this feature: start the clock today, never charge for days before it existed
+  if (!g.lastAimlessPenaltyDay) g.lastAimlessPenaltyDay = todayKey();
+  S.goals = g;
+  return g;
+}
+export function layerFilled(id) {
+  const g = S.goals;
+  switch (id) {
+    case 'vision': case 'anti': case 'mission': return !!(g[id].text || '').trim();
+    case 'boss': return !!(g.boss.name || '').trim();
+    case 'levers': return g.levers.length > 0;
+    case 'rules': return g.rules.length > 0;
+  }
+  return false;
+}
+export const forcefieldCount = () => LAYERS.filter(layerFilled).length;
+export function daysBetween(a, b) { return Math.round((keyToDate(b) - keyToDate(a)) / DAY); }
+const PENALTY_CAP = 30;
+// returns { days, xp } if a penalty was applied, else null
+export function applyAimlessPenalty() {
+  const g = migrateGoals();
+  const today = todayKey();
+  if (forcefieldCount() > 0) { g.lastAimlessPenaltyDay = today; return null; }
+  const n = daysBetween(g.lastAimlessPenaltyDay, today);
+  if (n <= 0) { if (n < 0) g.lastAimlessPenaltyDay = today; return null; }
+  const days = Math.min(n, PENALTY_CAP), amount = g.aimlessPenaltyXp;
+  let total = 0;
+  if (amount > 0) for (let i = days; i >= 1; i--) {
+    const k = addDays(today, 1 - i);
+    insert({ id: uid(), t: dayTs(k), a: 'aimless', q: 1, x: -amount, s: 'none', u: 'once', k: 'pen', m: 1 });
+    total += amount;
+  }
+  g.lastAimlessPenaltyDay = today;
+  save();
+  return amount > 0 ? { days, xp: total } : null;
+}
+const gid = () => 'g_' + uid();
+export function leverEvent(id, k = todayKey()) { return S.events.find(e => e.k === 'lv' && e.a === id && dayKey(e.t) === k); }
+export function toggleLever(id) {
+  const lv = S.goals.levers.find(l => l.id === id); if (!lv) return null;
+  const done = leverEvent(id);
+  if (done) { removeEvent(done.id); return { undone: true, e: done }; }
+  const e = { id: uid(), t: Date.now(), a: id, q: 1, x: lv.xp, s: 'none', u: 'once', k: 'lv', n: lv.label, m: 1 };
+  insert(e); return { undone: false, e };
+}
+export function addLever(label, xp) { const l = { id: gid(), label, xp }; S.goals.levers.push(l); return l; }
+export function deleteLever(id) { S.goals.levers = S.goals.levers.filter(l => l.id !== id); }
+export function addRule(text) { const r = { id: gid(), text }; S.goals.rules.push(r); return r; }
+export function deleteRule(id) { S.goals.rules = S.goals.rules.filter(r => r.id !== id); }
+export function defeatBoss() {
+  const b = S.goals.boss; if (!(b.name || '').trim()) return null;
+  const reward = Math.max(0, Math.round(+b.reward || 0));
+  const e = { id: uid(), t: Date.now(), a: 'boss', q: 1, x: reward, s: 'none', u: 'once', k: 'boss', n: b.name, m: 1 };
+  insert(e);
+  S.goals.victories.push({ id: gid(), name: b.name, date: b.date || '', t: Date.now(), xp: reward });
+  S.goals.boss = { name: '', date: '', reward: b.reward ?? 250, notes: '' };
+  return e;
+}
+export function leversDoneToday() { const k = todayKey(); return S.goals.levers.filter(l => leverEvent(l.id, k)).length; }
+
