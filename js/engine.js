@@ -4,7 +4,7 @@ import { roman } from './i18n.js';
 
 const KEY = 'liferpg.v1';
 export const DAY = 86400000;
-export const APP_VERSION = '1.3.1';
+export const APP_VERSION = '1.3.2';
 
 export function defaults() {
   return { v: 1, created: Date.now(), name: '', lang: 'en', sound: true, haptics: true, dayStart: 4, photo: null,

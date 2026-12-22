@@ -477,7 +477,8 @@ async function createSyncFromUi() {
   try {
     await Sync.createSync();
     render();
-    toast(`<span class="t-ic">🔗</span><div><b>${t('syncLinked')}</b><span>${t('syncNeedsStore')}</span></div>`, 'up');
+    const st = Sync.getStatus();
+    toast(`<span class="t-ic">🔗</span><div><b>${t('syncLinked')}</b><span>${st.state === 'ok' ? t('syncOk') : t('syncNeedsStore')}</span></div>`, 'up');
   } catch (e) { alert((e && e.message) || t('syncError')); }
 }
 async function joinSyncFromUi() {
@@ -487,7 +488,8 @@ async function joinSyncFromUi() {
   try {
     await Sync.joinSync({ pairing });
     closeSheet(); applyLang(); render();
-    toast(`<span class="t-ic">🔗</span><div><b>${t('syncLinked')}</b><span>${t('syncNeedsStore')}</span></div>`, 'up');
+    const st = Sync.getStatus();
+    toast(`<span class="t-ic">🔗</span><div><b>${t('syncLinked')}</b><span>${st.state === 'ok' ? t('syncOk') : t('syncNeedsStore')}</span></div>`, 'up');
   } catch (e) { alert((e && e.message) || t('syncError')); }
 }
 function openCustomSheet(skillId = 'body', bad = false) {

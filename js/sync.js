@@ -2,7 +2,8 @@
 import * as E from './engine.js';
 import { mergeStates, noteLocalChanges, noteReset, stampExisting, cloneMeta, emptyMeta } from './sync-merge.js';
 import { encryptDoc, decryptDoc, generateCode, pairingPayload, parsePairing, formatCode, normalizeCode, envelopeLooksEncrypted } from './sync-crypto.js';
-import { createUnavailableStore } from './sync-store.js';
+import { createUnavailableStore, createAppsScriptStore } from './sync-store.js';
+import { configuredSyncUrl } from './sync-config.js';
 
 const CFG_KEY = 'liferpg.sync.cfg';
 const META_KEY = 'liferpg.sync.meta';
@@ -15,7 +16,11 @@ let running = false;
 let queued = false;
 let onStatus = () => {};
 let applying = false;
-let storeFactory = () => createUnavailableStore();
+let storeFactory = cfg => {
+  const url = configuredSyncUrl();
+  if (!url || !cfg || !cfg.code) return createUnavailableStore();
+  return createAppsScriptStore(url, cfg.code);
+};
 
 function loadCfg() {
   try { return Object.assign({ enabled: false, code: '', lastSync: 0, deviceId: '' }, JSON.parse(localStorage.getItem(CFG_KEY) || '{}')); }
@@ -36,7 +41,13 @@ function setStatus(state, error = '') {
   onStatus(getStatus());
 }
 
-export function setStoreFactory(fn) { storeFactory = fn || (() => createUnavailableStore()); }
+export function setStoreFactory(fn) {
+  storeFactory = fn || (cfg => {
+    const url = configuredSyncUrl();
+    if (!url || !cfg || !cfg.code) return createUnavailableStore();
+    return createAppsScriptStore(url, cfg.code);
+  });
+}
 export function getConfig() {
   return { enabled: !!cfg.enabled, code: cfg.code, lastSync: cfg.lastSync || 0, pairing: cfg.code ? pairingPayload(cfg.code) : '' };
 }
