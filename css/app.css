@@ -247,7 +247,6 @@ body.fa .btn-primary{letter-spacing:0;font-size:17px}
 .sync-card .card-h h2{flex:1;min-width:0;white-space:nowrap}
 .sync-card .card-h #sync-status{flex:none;white-space:nowrap}
 .sync-card .fld textarea,.sync-card .fld input,#sync-pairing-in{width:100%;padding:12px 13px;border-radius:13px;background:rgba(0,0,0,.35);border:1px solid var(--line);outline:0;font-size:14px}
-.sync-token-fld{margin-top:12px}
 .sync-card .btns{flex-wrap:wrap}
 .sync-code{font:800 18px/1.3 var(--fh);letter-spacing:.08em;margin:4px 0 6px;word-break:break-all}
 body.fa .sync-code{font-family:var(--f);letter-spacing:.04em}

@@ -21,16 +21,15 @@ export function generateCode() {
   return formatCode(out);
 }
 
-export function pairingPayload(code, gistId) {
-  return 'LRPG1.' + normalizeCode(code) + '.' + String(gistId || '').trim();
+export function pairingPayload(code) {
+  return formatCode(code);
 }
 
 export function parsePairing(text) {
   const raw = String(text || '').trim();
-  const m = raw.match(/LRPG1\.([A-Z0-9]+)\.([A-Za-z0-9]+)/i);
-  if (m) return { code: formatCode(m[1]), gistId: m[2] };
-  const codeOnly = normalizeCode(raw);
-  if (codeOnly.length >= 16 && !raw.includes('.')) return { code: formatCode(codeOnly), gistId: '' };
+  const tagged = raw.match(/LRPG1\.([A-Z0-9]+)/i);
+  const codeOnly = normalizeCode(tagged ? tagged[1] : raw);
+  if (codeOnly.length >= 16) return { code: formatCode(codeOnly) };
   return null;
 }
 

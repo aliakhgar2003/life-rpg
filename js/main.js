@@ -413,6 +413,7 @@ function syncStatusText(short = false) {
   if (st.state === 'syncing') return t(short ? 'syncingShort' : 'syncing');
   if (st.state === 'offline' || !st.online) return t(short ? 'syncOfflineShort' : 'syncOffline');
   if (st.state === 'error') return short ? t('syncErrorShort') : (t('syncError') + (st.error ? ': ' + st.error : ''));
+  if (st.state === 'needs-store') return t(short ? 'syncNeedsStoreShort' : 'syncNeedsStore');
   if (st.state === 'ok') return t(short ? 'syncOkShort' : 'syncOk');
   return t(short ? 'syncOnShort' : 'syncOn');
 }
@@ -424,14 +425,13 @@ function syncCard() {
     <p class="hint" id="sync-status-long">${esc(syncStatusText())}</p>`;
   if (!cfg.enabled) {
     h += `<p class="hint">${t('syncCreateHelp')}</p>
-      <label class="fld sync-token-fld"><span>${t('syncToken')}</span><input id="sync-token" type="password" autocomplete="off" spellcheck="false" placeholder="ghp_… / github_pat_…"></label>
-      <p class="hint">${t('syncTokenHint')} <a href="https://github.com/settings/tokens/new?scopes=gist&description=Life%20RPG%20sync" target="_blank" rel="noopener">${t('syncTokenLink')}</a></p>
+      <p class="hint">${t('syncStorage')}</p>
       <div class="btns"><button class="btn-primary sm" data-act="sync-create">${t('syncCreate')}</button><button class="btn-ghost" data-act="sync-join-open">${t('syncJoin')}</button></div>`;
   } else {
     h += `<div class="sync-linked"><div class="sync-code num" dir="ltr">${esc(cfg.code)}</div>
       <div class="muted small">${t('syncLast', { d: last })}</div>
       ${cfg.pairing ? `<div class="sync-qr-wrap">${qrSvg(cfg.pairing, 188)}</div>
-      <label class="fld"><span>${t('syncPairing')}</span><input id="sync-pairing" readonly dir="ltr" value="${esc(cfg.pairing)}"></label>` : ''}
+      <label class="fld"><span>${t('syncCode')}</span><input id="sync-pairing" readonly dir="ltr" value="${esc(cfg.pairing)}"></label>` : ''}
       <p class="hint">${t('syncStorage')}</p>
       <div class="btns"><button class="btn-primary sm" data-act="sync-now">${t('syncNow')}</button><button class="btn-ghost" data-act="sync-copy">${t('syncCopy')}</button><button class="btn-ghost danger" data-act="sync-unlink">${t('syncUnlink')}</button></div></div>`;
   }
@@ -440,8 +440,7 @@ function syncCard() {
 function openJoinSheet() {
   openSheet(`<h2 class="sh-title">${t('syncJoin')}</h2>
     <p class="hint">${t('syncJoinHelp')}</p>
-    <label class="fld"><span>${t('syncToken')}</span><input id="sync-token" type="password" autocomplete="off" spellcheck="false"></label>
-    <label class="fld"><span>${t('syncPaste')}</span><textarea id="sync-pairing-in" rows="3" dir="ltr" placeholder="LRPG1.…"></textarea></label>
+    <label class="fld"><span>${t('syncPaste')}</span><textarea id="sync-pairing-in" rows="3" dir="ltr" placeholder="XXXX-XXXX-XXXX-XXXX-XXXX"></textarea></label>
     <div class="btns"><button class="btn-ghost" data-act="sync-scan">${icon('camera')} ${t('syncScan')}</button></div>
     <div id="sync-scan-box"></div>
     <button class="btn-primary" data-act="sync-join">${t('syncJoin')}</button>`);
@@ -460,7 +459,7 @@ async function startQrScan() {
       if (!document.getElementById('sync-video')) { stream.getTracks().forEach(tr => tr.stop()); return; }
       try {
         const codes = await det.detect(video);
-        const hit = codes.find(c => /LRPG1\./i.test(c.rawValue || ''));
+        const hit = codes.find(c => Sync.parsePairing(c.rawValue || ''));
         if (hit) {
           const inp = document.getElementById('sync-pairing-in');
           if (inp) inp.value = hit.rawValue;
@@ -475,25 +474,20 @@ async function startQrScan() {
   } catch (e) { box.innerHTML = `<p class="hint">${t('syncNeedCamera')}</p>`; }
 }
 async function createSyncFromUi() {
-  const token = document.getElementById('sync-token')?.value.trim();
-  if (!token) { alert(t('syncNeedToken')); return; }
   try {
-    await Sync.createSync({ token });
+    await Sync.createSync();
     render();
-    toast(`<span class="t-ic">🔗</span><div><b>${t('syncLinked')}</b><span>${t('syncOn')}</span></div>`, 'up');
+    toast(`<span class="t-ic">🔗</span><div><b>${t('syncLinked')}</b><span>${t('syncNeedsStore')}</span></div>`, 'up');
   } catch (e) { alert((e && e.message) || t('syncError')); }
 }
 async function joinSyncFromUi() {
-  const token = document.getElementById('sync-token')?.value.trim();
   const pairing = document.getElementById('sync-pairing-in')?.value.trim();
-  if (!token) { alert(t('syncNeedToken')); return; }
   const parsed = Sync.parsePairing(pairing);
   if (!parsed) { alert(t('syncBadCode')); return; }
-  if (!parsed.gistId) { alert(t('syncNeedPairing')); return; }
   try {
-    await Sync.joinSync({ token, pairing });
+    await Sync.joinSync({ pairing });
     closeSheet(); applyLang(); render();
-    toast(`<span class="t-ic">🔗</span><div><b>${t('syncLinked')}</b><span>${nf(S().events.length)} ${t('logs')}</span></div>`, 'up');
+    toast(`<span class="t-ic">🔗</span><div><b>${t('syncLinked')}</b><span>${t('syncNeedsStore')}</span></div>`, 'up');
   } catch (e) { alert((e && e.message) || t('syncError')); }
 }
 function openCustomSheet(skillId = 'body', bad = false) {

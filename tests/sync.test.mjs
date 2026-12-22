@@ -186,13 +186,14 @@ console.log('crypto: ciphertext only, wrong code fails');
   let failedWrong = false;
   try { await decryptDoc(generateCode(), env); } catch (e) { failedWrong = true; }
   assert(failedWrong, 'wrong sync code cannot decrypt');
-  const parsed = parsePairing(pairingPayload(code, 'abc123gist'));
-  assert(parsed && parsed.gistId === 'abc123gist', 'pairing text parses');
+  const parsed = parsePairing(pairingPayload(code));
+  assert(parsed && parsed.code === code, 'pairing text is the sync code itself');
+  assert(parsePairing(code.replace(/-/g, ''))?.code === code, 'unformatted sync code parses');
 }
 
 console.log('qr: matrix looks like a QR');
 {
-  const m = qrMatrix('LRPG1.ABCDEFGHJKLMNPQRSTUV.0123456789abcdef');
+  const m = qrMatrix('ABCD-EFGH-JKLM-NPQR-STUV');
   assert(m.length >= 21 && m.length === m[0].length, 'QR matrix is square');
   assert(m[0][0] === 1 && m[0][6] === 1 && m[6][0] === 1, 'QR finder pattern present');
 }

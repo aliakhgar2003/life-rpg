@@ -1,5 +1,5 @@
 // Life RPG service worker — resilient offline support. VERSION and ASSETS are filled by tools/build.mjs
-const VERSION = 'life-rpg-sync-130';
+const VERSION = 'life-rpg-sync-131';
 const ASSETS = ["./","./css/app.css","./fonts/Inter.woff2","./fonts/Orbitron.woff2","./fonts/Vazirmatn-Bold.woff2","./fonts/Vazirmatn-Medium.woff2","./fonts/Vazirmatn-Regular.woff2","./icons/apple-touch-icon.png","./icons/icon-192.png","./icons/icon-512.png","./icons/icon-maskable-512.png","./index.html","./js/avatar.js","./js/charts.js","./js/content.js","./js/engine.js","./js/fx.js","./js/i18n.js","./js/icons.js","./js/main.js","./js/qr.js","./js/vendor-qrcode.js","./js/sync.js","./js/sync-crypto.js","./js/sync-merge.js","./js/sync-store.js","./manifest.webmanifest"];
 self.addEventListener('install', e => {
   e.waitUntil(

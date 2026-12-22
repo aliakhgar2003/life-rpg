@@ -1,8 +1,8 @@
-// Life RPG — device sync orchestrator. Offline-first; uploads ciphertext only.
+// Life RPG — device sync orchestrator. Linking uses only the sync code or QR.
 import * as E from './engine.js';
 import { mergeStates, noteLocalChanges, noteReset, stampExisting, cloneMeta, emptyMeta } from './sync-merge.js';
 import { encryptDoc, decryptDoc, generateCode, pairingPayload, parsePairing, formatCode, normalizeCode, envelopeLooksEncrypted } from './sync-crypto.js';
-import { createGistStore, validateGistToken } from './sync-store.js';
+import { createUnavailableStore } from './sync-store.js';
 
 const CFG_KEY = 'liferpg.sync.cfg';
 const META_KEY = 'liferpg.sync.meta';
@@ -15,12 +15,16 @@ let running = false;
 let queued = false;
 let onStatus = () => {};
 let applying = false;
+let storeFactory = () => createUnavailableStore();
 
 function loadCfg() {
-  try { return Object.assign({ enabled: false, code: '', gistId: '', token: '', lastSync: 0, deviceId: '' }, JSON.parse(localStorage.getItem(CFG_KEY) || '{}')); }
-  catch (e) { return { enabled: false, code: '', gistId: '', token: '', lastSync: 0, deviceId: '' }; }
+  try { return Object.assign({ enabled: false, code: '', lastSync: 0, deviceId: '' }, JSON.parse(localStorage.getItem(CFG_KEY) || '{}')); }
+  catch (e) { return { enabled: false, code: '', lastSync: 0, deviceId: '' }; }
 }
-function saveCfg() { localStorage.setItem(CFG_KEY, JSON.stringify(cfg)); }
+function saveCfg() {
+  const { enabled, code, lastSync, deviceId } = cfg;
+  localStorage.setItem(CFG_KEY, JSON.stringify({ enabled, code, lastSync, deviceId }));
+}
 function loadMeta() {
   try { return stampExisting(E.S, JSON.parse(localStorage.getItem(META_KEY) || 'null'), E.S.created || 1); }
   catch (e) { return stampExisting(E.S, emptyMeta(), E.S.created || 1); }
@@ -32,16 +36,14 @@ function setStatus(state, error = '') {
   onStatus(getStatus());
 }
 
+export function setStoreFactory(fn) { storeFactory = fn || (() => createUnavailableStore()); }
 export function getConfig() {
-  return { enabled: !!cfg.enabled, code: cfg.code, gistId: cfg.gistId, hasToken: !!cfg.token, lastSync: cfg.lastSync || 0, pairing: cfg.code && cfg.gistId ? pairingPayload(cfg.code, cfg.gistId) : '' };
+  return { enabled: !!cfg.enabled, code: cfg.code, lastSync: cfg.lastSync || 0, pairing: cfg.code ? pairingPayload(cfg.code) : '' };
 }
 export function getStatus() { return { ...status, online: navigator.onLine !== false, enabled: !!cfg.enabled }; }
 export function setStatusListener(fn) { onStatus = fn || (() => {}); }
 
-function store() {
-  if (!cfg.token || !cfg.gistId) throw new Error('not-linked');
-  return createGistStore(cfg.token, cfg.gistId);
-}
+function store() { return storeFactory(cfg); }
 
 function localDoc() {
   return { v: 1, rev: (meta.rev || 0) + 1, deviceId: cfg.deviceId, updated: Date.now(), state: E.S, meta };
@@ -70,12 +72,17 @@ function applyMerged(state, nextMeta) {
 }
 
 export async function syncNow() {
-  if (!cfg.enabled || !cfg.code || !cfg.gistId || !cfg.token) return getStatus();
+  if (!cfg.enabled || !cfg.code) return getStatus();
   if (navigator.onLine === false) { setStatus('offline'); return getStatus(); }
   if (running) { queued = true; return getStatus(); }
   running = true;
   setStatus('syncing');
   try {
+    const remoteStore = store();
+    if (remoteStore.kind === 'unavailable') {
+      setStatus('needs-store');
+      return getStatus();
+    }
     for (let i = 0; i < 3; i++) {
       const remote = await pullDoc();
       let mergedState = E.S, mergedMeta = meta;
@@ -85,8 +92,7 @@ export async function syncNow() {
         mergedMeta = merged.meta;
         applyMerged(mergedState, mergedMeta);
       }
-      const doc = localDoc();
-      await pushDoc(doc);
+      await pushDoc(localDoc());
       const check = await pullDoc();
       if (!check || !check.state) break;
       const again = mergeStates(E.S, check.state, meta, check.meta);
@@ -113,41 +119,29 @@ export function schedule(ms = 1200) {
   timer = setTimeout(() => { syncNow(); }, ms);
 }
 
-export async function createSync({ token }) {
-  const clean = String(token || '').trim();
-  if (!clean) throw new Error('token-required');
-  await validateGistToken(clean);
+export async function createSync() {
   const code = generateCode();
-  cfg = { ...cfg, enabled: true, code, token: clean, gistId: '', deviceId: cfg.deviceId || (Date.now().toString(36) + Math.random().toString(36).slice(2, 8)) };
+  cfg = { ...cfg, enabled: true, code, deviceId: cfg.deviceId || (Date.now().toString(36) + Math.random().toString(36).slice(2, 8)) };
   meta = stampExisting(E.S, meta, Date.now());
   saveMeta();
-  const envelope = await encryptDoc(code, localDoc());
-  const created = await createGistStore(clean, '').create(envelope);
-  cfg.gistId = created.id;
-  cfg.lastSync = Date.now();
   saveCfg();
-  setStatus('ok');
+  await syncNow();
   return getConfig();
 }
 
-export async function joinSync({ token, pairing }) {
-  const clean = String(token || '').trim();
-  if (!clean) throw new Error('token-required');
+export async function joinSync({ pairing }) {
   const parsed = parsePairing(pairing);
   if (!parsed || !parsed.code) throw new Error('bad-code');
-  if (!parsed.gistId) throw new Error('need-pairing');
-  await validateGistToken(clean);
-  cfg = { ...cfg, enabled: true, code: parsed.code, gistId: parsed.gistId, token: clean, deviceId: cfg.deviceId || (Date.now().toString(36) + Math.random().toString(36).slice(2, 8)) };
+  cfg = { ...cfg, enabled: true, code: parsed.code, deviceId: cfg.deviceId || (Date.now().toString(36) + Math.random().toString(36).slice(2, 8)) };
   saveCfg();
   meta = stampExisting(E.S, meta, 0);
   saveMeta();
   await syncNow();
-  if (status.state === 'error') throw new Error(status.error || 'sync-failed');
   return getConfig();
 }
 
 export function unlinkSync() {
-  cfg = { enabled: false, code: '', gistId: '', token: '', lastSync: 0, deviceId: cfg.deviceId };
+  cfg = { enabled: false, code: '', lastSync: 0, deviceId: cfg.deviceId };
   saveCfg();
   setStatus('idle');
 }
