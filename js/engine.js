@@ -4,7 +4,7 @@ import { roman } from './i18n.js';
 
 const KEY = 'liferpg.v1';
 export const DAY = 86400000;
-export const APP_VERSION = '1.2.2';
+export const APP_VERSION = '1.3.3';
 
 export function defaults() {
   return { v: 1, created: Date.now(), name: '', lang: 'en', sound: true, haptics: true, dayStart: 4, photo: null,
@@ -13,18 +13,48 @@ export function defaults() {
 export let S = defaults();
 let C = null;
 const dirty = () => { C = null; };
+const cloneState = () => JSON.parse(JSON.stringify(S));
+let lastSaved = null;
+let afterSave = null, onReset = null, onReplace = null, suppressSaveHook = false;
+export function setAfterSave(fn) { afterSave = fn; }
+export function setOnReset(fn) { onReset = fn; }
+export function setOnReplace(fn) { onReplace = fn; }
 export function load() {
   try { const raw = localStorage.getItem(KEY); if (raw) S = Object.assign(defaults(), JSON.parse(raw)); } catch (e) { console.error(e); }
   S.events.sort((a, b) => a.t - b.t);
   migrateGoals(); migrateChallenges();
-  dirty(); return S;
+  dirty(); lastSaved = cloneState(); return S;
 }
 export function save() {
   try { localStorage.setItem(KEY, JSON.stringify(S)); } catch (e) { console.error(e); alert('Storage error: ' + e.message); }
   dirty();
+  const prev = lastSaved, next = cloneState();
+  lastSaved = next;
+  if (!suppressSaveHook && afterSave) afterSave(prev, next);
 }
-export function replaceState(obj) { S = Object.assign(defaults(), obj); S.events.sort((a, b) => a.t - b.t); migrateGoals(); migrateChallenges(); save(); }
-export function resetAll() { const lang = S.lang; S = defaults(); S.lang = lang; S.welcomed = true; migrateGoals(); migrateChallenges(); save(); }
+export function replaceState(obj) {
+  S = Object.assign(defaults(), obj); S.events.sort((a, b) => a.t - b.t); migrateGoals(); migrateChallenges();
+  suppressSaveHook = true;
+  try { save(); } finally { suppressSaveHook = false; }
+  lastSaved = cloneState();
+  if (onReplace) onReplace();
+}
+export function applyMergedState(obj) {
+  suppressSaveHook = true;
+  try {
+    S = Object.assign(defaults(), obj); S.events.sort((a, b) => a.t - b.t); migrateGoals(); migrateChallenges();
+    try { localStorage.setItem(KEY, JSON.stringify(S)); } catch (e) { console.error(e); }
+    dirty(); lastSaved = cloneState();
+  } finally { suppressSaveHook = false; }
+}
+export function resetAll() {
+  const prev = cloneState();
+  const lang = S.lang; S = defaults(); S.lang = lang; S.welcomed = true; migrateGoals(); migrateChallenges();
+  suppressSaveHook = true;
+  try { save(); } finally { suppressSaveHook = false; }
+  lastSaved = cloneState();
+  if (onReset) onReset(prev);
+}
 
 // ---------- XP curves (infinite) ----------
 export const xpForLevel = L => Math.round(100 * Math.pow(L, 1.5));
@@ -77,6 +107,7 @@ export function gameHour(ts = Date.now()) { return new Date(ts).getHours(); }
 
 const uid = () => Date.now().toString(36) + Math.random().toString(36).slice(2, 7);
 function insert(e) {
+  if (!e.mt) e.mt = Date.now();
   const ev = S.events; let i = ev.length;
   while (i > 0 && ev[i - 1].t > e.t) i--;
   ev.splice(i, 0, e); dirty();
@@ -333,6 +364,7 @@ export function saveChallenge(data, id) {
     days: Math.max(1, Math.min(365, Math.round(+data.days || 14))), start: data.start || c.start || todayKey(),
     bonus: Math.max(0, Math.min(10000, Math.round(+data.bonus || 0))),
     items: (data.items || []).map(it => ({ id: it.id || cid(), label: it.label, xp: Math.max(0, Math.min(1000, Math.round(+it.xp || 0))) })),
+    updatedAt: Date.now(),
   });
   return c;
 }
@@ -375,12 +407,12 @@ export function toggleChItem(challengeId, itemId) {
 }
 export function completeChallenge(id) {
   const c = getChallenge(id); if (!c || c.status !== 'active') return null;
-  c.status = 'done'; c.completedAt = Date.now(); c.completedDay = todayKey();
+  c.status = 'done'; c.completedAt = Date.now(); c.completedDay = todayKey(); c.updatedAt = Date.now();
   const e = { id: uid(), t: Date.now(), a: c.id, c: c.id, q: 1, x: c.bonus, s: 'none', u: 'once', k: 'chb', n: c.title, m: 1 };
   insert(e); return e;
 }
 export function reopenChallenge(id) {
   const c = getChallenge(id); if (!c) return;
-  c.status = 'active'; delete c.completedAt; delete c.completedDay;
+  c.status = 'active'; delete c.completedAt; delete c.completedDay; c.updatedAt = Date.now();
   S.events = S.events.filter(e => !(e.k === 'chb' && e.c === id)); dirty();
 }

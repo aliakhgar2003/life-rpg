@@ -1,0 +1,8 @@
+{
+  "name": "life-rpg",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "test": "node tests/sync.test.mjs && node tests/sync-store.test.mjs"
+  }
+}
