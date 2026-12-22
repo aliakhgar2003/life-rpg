@@ -1,8 +1,6 @@
 // Life RPG sync endpoint.
-// Paste the deployed Apps Script web app URL here after the one-time setup
-// in apps-script/SETUP.md. The URL is not known yet, so this stays empty.
-// Example shape only: https://script.google.com/macros/s/DEPLOYMENT_ID/exec
-export const SYNC_WEBAPP_URL = '';
+// Deployed Apps Script web app URL. Devices read this from the app config.
+export const SYNC_WEBAPP_URL = 'https://script.google.com/macros/s/AKfycby6BaQ-7Q8ywgMQpqHsT_j5HjpJjDLeP7UUWaGfEMQHQx2k6i2p-VVxG5zHa1EzpzY/exec';
 
 export function configuredSyncUrl(url = SYNC_WEBAPP_URL) {
   const value = String(url || '').trim();

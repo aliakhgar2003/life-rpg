@@ -2,7 +2,7 @@
 
 This is a one-time setup in Ali’s Google account. After it is done, the phone and laptop only need the same sync code or QR.
 
-The deployment URL is **not known yet**. `js/sync-config.js` still has an empty placeholder. Do not invent a URL.
+The deployed web app URL is already set in `js/sync-config.js`. Devices read it from the app config.
 
 ## Deploy the web app
 
@@ -18,9 +18,7 @@ The deployment URL is **not known yet**. `js/sync-config.js` still has an empty 
 
 ## Put the URL in the app
 
-Paste that URL into `SYNC_WEBAPP_URL` in `js/sync-config.js`, then publish the site. Every device will use the same URL from the app config. Ali does not paste the URL, a GitHub token, or a Google token on each device.
-
-Until that URL is in the config, linking still works locally, but devices cannot exchange encrypted progress.
+`SYNC_WEBAPP_URL` in `js/sync-config.js` already holds the deployed `/exec` URL. After this branch is published, every device will use that URL from the app config. Ali does not paste the URL, a GitHub token, or a Google token on each device.
 
 ## What the server stores
 

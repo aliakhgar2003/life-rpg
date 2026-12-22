@@ -149,7 +149,7 @@ console.log('apps script source and config');
   assert(!/SpreadsheetApp|openById/.test(gs), 'script does not store the blob in a public sheet');
   assert(manifest.webapp.executeAs === 'USER_DEPLOYING', 'web app executes as the deployer');
   assert(manifest.webapp.access === 'ANYONE_ANONYMOUS', 'web app access is Anyone');
-  assert(configuredSyncUrl() === '', 'deployment URL is still an empty placeholder');
+  assert(/^https:\/\/script\.google\.com\/macros\/s\/[A-Za-z0-9_-]+\/exec$/.test(configuredSyncUrl()), 'configured URL is a valid Apps Script /exec URL');
 }
 
 fake.server.close();
