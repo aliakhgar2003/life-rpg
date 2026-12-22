@@ -6,6 +6,8 @@ import { avatarSVG, TIER_COLORS } from './avatar.js';
 import { icon } from './icons.js';
 import { sfx, haptic, floatText, burst, confetti, setFx } from './fx.js';
 import { barChart, radar } from './charts.js';
+import * as Sync from './sync.js';
+import { qrSvg } from './qr.js';
 
 const app = document.getElementById('app');
 let tab = 'home', logTab = 'good', histDays = 14;
@@ -392,6 +394,7 @@ function renderSettings() {
     <div class="set-row"><span>${icon('goals')} ${t('aimlessSettings')}</span><div class="pen-mini"><button class="qbtn" data-act="pen-step" data-d="-5">−</button><b class="num">${s.goals.aimlessPenaltyXp > 0 ? ltr('−' + nf(s.goals.aimlessPenaltyXp)) : nf(0)}</b><button class="qbtn" data-act="pen-step" data-d="5">+</button></div></div>
     <p class="hint">${t('aimlessHint')}</p>
   </section>
+  ${syncCard()}
   <section class="card"><div class="card-h"><h2>${t('cleanStreaks')}</h2></div><div class="chk-grid">
     ${[...HABITS, ...s.custom.filter(c => c.bad)].map(it => `<label class="chk"><input type="checkbox" data-act="trackset" data-id="${it.id}" ${s.tracked.includes(it.id) ? 'checked' : ''}><span>${it.emoji} ${esc(L(it))}</span></label>`).join('')}</div></section>
   <section class="card"><div class="card-h"><h2>${t('custom')}</h2><button class="link" data-act="custom">${icon('plus')} ${t('addCustom')}</button></div>
@@ -403,6 +406,95 @@ function renderSettings() {
   <section class="card danger-zone"><div class="card-h"><h2>${t('danger')}</h2></div><button class="btn-ghost danger" data-act="reset">${icon('trash')} ${t('reset')}</button></section>
   <p class="ver num">Life RPG v${E.APP_VERSION}</p>`;
   return h;
+}
+function syncStatusText(short = false) {
+  const st = Sync.getStatus();
+  if (!st.enabled) return t(short ? 'syncOffShort' : 'syncOff');
+  if (st.state === 'syncing') return t(short ? 'syncingShort' : 'syncing');
+  if (st.state === 'offline' || !st.online) return t(short ? 'syncOfflineShort' : 'syncOffline');
+  if (st.state === 'error') return short ? t('syncErrorShort') : (t('syncError') + (st.error ? ': ' + st.error : ''));
+  if (st.state === 'ok') return t(short ? 'syncOkShort' : 'syncOk');
+  return t(short ? 'syncOnShort' : 'syncOn');
+}
+function syncCard() {
+  const cfg = Sync.getConfig();
+  const last = cfg.lastSync ? dateFmt(new Date(cfg.lastSync), { year: 'numeric', month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' }) : t('syncNever');
+  let h = `<section class="card sync-card"><div class="card-h"><h2>${icon('phone')} ${t('syncTitle')}</h2><span class="muted small" id="sync-status">${esc(syncStatusText(true))}</span></div>
+    <p class="hint" style="margin-top:0">${t('syncSub')}</p>
+    <p class="hint" id="sync-status-long">${esc(syncStatusText())}</p>`;
+  if (!cfg.enabled) {
+    h += `<p class="hint">${t('syncCreateHelp')}</p>
+      <label class="fld sync-token-fld"><span>${t('syncToken')}</span><input id="sync-token" type="password" autocomplete="off" spellcheck="false" placeholder="ghp_… / github_pat_…"></label>
+      <p class="hint">${t('syncTokenHint')} <a href="https://github.com/settings/tokens/new?scopes=gist&description=Life%20RPG%20sync" target="_blank" rel="noopener">${t('syncTokenLink')}</a></p>
+      <div class="btns"><button class="btn-primary sm" data-act="sync-create">${t('syncCreate')}</button><button class="btn-ghost" data-act="sync-join-open">${t('syncJoin')}</button></div>`;
+  } else {
+    h += `<div class="sync-linked"><div class="sync-code num" dir="ltr">${esc(cfg.code)}</div>
+      <div class="muted small">${t('syncLast', { d: last })}</div>
+      ${cfg.pairing ? `<div class="sync-qr-wrap">${qrSvg(cfg.pairing, 188)}</div>
+      <label class="fld"><span>${t('syncPairing')}</span><input id="sync-pairing" readonly dir="ltr" value="${esc(cfg.pairing)}"></label>` : ''}
+      <p class="hint">${t('syncStorage')}</p>
+      <div class="btns"><button class="btn-primary sm" data-act="sync-now">${t('syncNow')}</button><button class="btn-ghost" data-act="sync-copy">${t('syncCopy')}</button><button class="btn-ghost danger" data-act="sync-unlink">${t('syncUnlink')}</button></div></div>`;
+  }
+  return h + `</section>`;
+}
+function openJoinSheet() {
+  openSheet(`<h2 class="sh-title">${t('syncJoin')}</h2>
+    <p class="hint">${t('syncJoinHelp')}</p>
+    <label class="fld"><span>${t('syncToken')}</span><input id="sync-token" type="password" autocomplete="off" spellcheck="false"></label>
+    <label class="fld"><span>${t('syncPaste')}</span><textarea id="sync-pairing-in" rows="3" dir="ltr" placeholder="LRPG1.…"></textarea></label>
+    <div class="btns"><button class="btn-ghost" data-act="sync-scan">${icon('camera')} ${t('syncScan')}</button></div>
+    <div id="sync-scan-box"></div>
+    <button class="btn-primary" data-act="sync-join">${t('syncJoin')}</button>`);
+}
+async function startQrScan() {
+  const box = document.getElementById('sync-scan-box');
+  if (!box) return;
+  if (!navigator.mediaDevices || !window.BarcodeDetector) { box.innerHTML = `<p class="hint">${t('syncNeedCamera')}</p>`; return; }
+  box.innerHTML = `<p class="hint">${t('syncScanHint')}</p><video id="sync-video" playsinline muted autoplay></video>`;
+  try {
+    const stream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: 'environment' } });
+    const video = document.getElementById('sync-video');
+    video.srcObject = stream;
+    const det = new BarcodeDetector({ formats: ['qr_code'] });
+    const tick = async () => {
+      if (!document.getElementById('sync-video')) { stream.getTracks().forEach(tr => tr.stop()); return; }
+      try {
+        const codes = await det.detect(video);
+        const hit = codes.find(c => /LRPG1\./i.test(c.rawValue || ''));
+        if (hit) {
+          const inp = document.getElementById('sync-pairing-in');
+          if (inp) inp.value = hit.rawValue;
+          stream.getTracks().forEach(tr => tr.stop());
+          box.innerHTML = '';
+          return;
+        }
+      } catch (e) {}
+      requestAnimationFrame(tick);
+    };
+    video.onloadedmetadata = () => tick();
+  } catch (e) { box.innerHTML = `<p class="hint">${t('syncNeedCamera')}</p>`; }
+}
+async function createSyncFromUi() {
+  const token = document.getElementById('sync-token')?.value.trim();
+  if (!token) { alert(t('syncNeedToken')); return; }
+  try {
+    await Sync.createSync({ token });
+    render();
+    toast(`<span class="t-ic">🔗</span><div><b>${t('syncLinked')}</b><span>${t('syncOn')}</span></div>`, 'up');
+  } catch (e) { alert((e && e.message) || t('syncError')); }
+}
+async function joinSyncFromUi() {
+  const token = document.getElementById('sync-token')?.value.trim();
+  const pairing = document.getElementById('sync-pairing-in')?.value.trim();
+  if (!token) { alert(t('syncNeedToken')); return; }
+  const parsed = Sync.parsePairing(pairing);
+  if (!parsed) { alert(t('syncBadCode')); return; }
+  if (!parsed.gistId) { alert(t('syncNeedPairing')); return; }
+  try {
+    await Sync.joinSync({ token, pairing });
+    closeSheet(); applyLang(); render();
+    toast(`<span class="t-ic">🔗</span><div><b>${t('syncLinked')}</b><span>${nf(S().events.length)} ${t('logs')}</span></div>`, 'up');
+  } catch (e) { alert((e && e.message) || t('syncError')); }
 }
 function openCustomSheet(skillId = 'body', bad = false) {
   openSheet(`<h2 class="sh-title">${t('addCustom')}</h2>
@@ -448,6 +540,19 @@ app.addEventListener('click', async ev => {
   if (a === 'copy-backup') return doCopyBackup();
   if (a === 'paste-backup') return openPasteBackup();
   if (a === 'apply-paste-backup') return applyPasteBackup();
+  if (a === 'sync-create') return createSyncFromUi();
+  if (a === 'sync-join-open') return openJoinSheet();
+  if (a === 'sync-join') return joinSyncFromUi();
+  if (a === 'sync-scan') return startQrScan();
+  if (a === 'sync-now') { await Sync.syncNow(); render(); return; }
+  if (a === 'sync-copy') {
+    const text = Sync.getConfig().pairing;
+    const done = () => toast(`<span class="t-ic">📋</span><div><b>${t('syncCopied')}</b></div>`, 'up');
+    if (navigator.clipboard && navigator.clipboard.writeText) navigator.clipboard.writeText(text).then(done).catch(() => { const el = document.getElementById('sync-pairing'); if (el) { el.focus(); el.select(); } });
+    else { const el = document.getElementById('sync-pairing'); if (el) { el.focus(); el.select(); } }
+    return;
+  }
+  if (a === 'sync-unlink') { if (!confirm(t('syncUnlinkConfirm'))) return; Sync.unlinkSync(); return render(); }
   if (await handleChallengeAction(a, el)) return;
   if (await handleGoalAction(a, el)) return;
   switch (a) {
@@ -1036,6 +1141,17 @@ async function handleChallengeAction(a, el) {
 // ---------------- Boot ----------------
 async function boot() {
   E.load(); setFx({ sound: S().sound, haptics: S().haptics });
+  Sync.setStatusListener(st => {
+    const el = document.getElementById('sync-status');
+    if (el) el.textContent = syncStatusText(true);
+    const long = document.getElementById('sync-status-long');
+    if (long) long.textContent = syncStatusText();
+    if (st && st.state === 'ok' && document.getElementById('view')) {
+      const ae = document.activeElement;
+      if (!ae || !/^(INPUT|TEXTAREA|SELECT)$/.test(ae.tagName)) render();
+    }
+  });
+  Sync.bootSync();
   shell(); applyLang();
   E.reconcile(E.todayKey()); E.save();
   let pen = E.applyAimlessPenalty();
@@ -1046,7 +1162,7 @@ async function boot() {
     void n;
   } else weeklyReport();
   penaltyNotice(pen);
-  document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') { E.load(); E.reconcile(E.todayKey()); E.save(); const p = E.applyAimlessPenalty(); render(); penaltyNotice(p); } });
+  document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') { E.load(); E.reconcile(E.todayKey()); E.save(); const p = E.applyAimlessPenalty(); render(); penaltyNotice(p); Sync.syncNow().then(() => render()); } });
   // catch day rollover (04:00) while the app stays open
   setInterval(() => { const p = E.applyAimlessPenalty(); if (p) { render(); penaltyNotice(p); } else if (tab === 'home' || tab === 'goals') render(); }, 60000);
   if ('serviceWorker' in navigator && location.protocol !== 'file:') navigator.serviceWorker.register('sw.js').catch(() => {});

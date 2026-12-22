@@ -243,6 +243,18 @@ body.fa .btn-primary{letter-spacing:0;font-size:17px}
 .chk input{accent-color:var(--a2);width:17px;height:17px}
 .danger-zone{border-color:rgba(244,63,94,.25)}
 .ver{text-align:center;color:var(--tx3);font-size:11.5px}
+.sync-card .card-h{align-items:center;gap:10px}
+.sync-card .card-h h2{flex:1;min-width:0;white-space:nowrap}
+.sync-card .card-h #sync-status{flex:none;white-space:nowrap}
+.sync-card .fld textarea,.sync-card .fld input,#sync-pairing-in{width:100%;padding:12px 13px;border-radius:13px;background:rgba(0,0,0,.35);border:1px solid var(--line);outline:0;font-size:14px}
+.sync-token-fld{margin-top:12px}
+.sync-card .btns{flex-wrap:wrap}
+.sync-code{font:800 18px/1.3 var(--fh);letter-spacing:.08em;margin:4px 0 6px;word-break:break-all}
+body.fa .sync-code{font-family:var(--f);letter-spacing:.04em}
+.sync-qr-wrap{display:flex;justify-content:center;margin:12px 0}
+.sync-qr{border-radius:12px;background:#fff;padding:8px}
+#sync-video{width:100%;max-height:240px;border-radius:14px;background:#000;margin-top:8px}
+.sync-card a{color:var(--a1)}
 
 /* toasts */
 #toasts{position:fixed;z-index:60;top:calc(10px + var(--safe-t));left:50%;transform:translateX(-50%);width:min(480px,calc(100% - 20px));display:flex;flex-direction:column;gap:8px;pointer-events:none}
