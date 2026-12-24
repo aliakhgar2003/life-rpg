@@ -962,16 +962,28 @@ async function handleGoalAction(a, el) {
 // ---------------- Challenges / Mini-Goals ----------------
 const openProto = new Set();
 let chDraft = null;
+const chDayEdit = {}; // challengeId -> selected day key while day-edit mode is on
 const chList = () => E.S.challenges || [];
+function chEditDay(c) {
+  const k = chDayEdit[c.id];
+  return k && E.chDayOpen(c, k) ? k : null;
+}
+function startChDayEdit(c) {
+  const last = E.chLastEditableDay(c);
+  if (!last) return false;
+  const y = E.addDays(E.todayKey(), -1);
+  chDayEdit[c.id] = E.chDayOpen(c, y) ? y : last;
+  return true;
+}
 function chDayLabel(c) {
   const cs = E.chStats(c);
   if (cs.upcoming) return cs.idx === 0 ? t('startsToday') : t('startsIn', { n: nf(1 - cs.idx) });
   if (cs.finished && c.status === 'active') return t('chEnded') + ' · ' + t('dayN', { x: nf(c.days), n: nf(c.days) });
   return t('dayN', { x: nf(cs.dayNum), n: nf(c.days) });
 }
-function chGrid(c) {
+function chGrid(c, editDay) {
   const today = E.todayKey();
-  let h = '<div class="ch-grid" data-grid="' + c.id + '">';
+  let h = '<div class="ch-grid' + (editDay ? ' editing' : '') + '" data-grid="' + c.id + '">';
   for (let i = 0; i < c.days; i++) {
     const k = E.addDays(c.start, i);
     const s = E.chDayScore(c, k);
@@ -985,25 +997,40 @@ function chGrid(c) {
     else if (s.done > 0) cls = 'part';
     else cls = k === today ? 'none today-zero' : 'miss';
     if (k === today && c.status === 'active') cls += ' today';
-    h += '<div class="ch-day ' + cls + '" title="' + esc(t('dayN', { x: nf(i + 1), n: nf(c.days) })) + ' · ' + nf(s.done) + '/' + nf(s.total) + '"><span class="num">' + nf(i + 1) + '</span></div>';
+    const pick = !!editDay && E.chDayOpen(c, k);
+    if (pick) cls += ' pickable';
+    if (editDay && k === editDay) cls += ' sel';
+    const title = esc(t('dayN', { x: nf(i + 1), n: nf(c.days) })) + ' · ' + nf(s.done) + '/' + nf(s.total);
+    if (pick) h += '<button type="button" class="ch-day ' + cls + '" data-act="ch-pick-day" data-id="' + c.id + '" data-day="' + k + '" title="' + title + '" aria-label="' + title + '"><span class="num">' + nf(i + 1) + '</span></button>';
+    else h += '<div class="ch-day ' + cls + '" title="' + title + '"><span class="num">' + nf(i + 1) + '</span></div>';
   }
   return h + '</div>';
 }
-function chChecklist(c, compact = false) {
-  const today = E.todayKey();
-  const upcoming = today < c.start;
+function chChecklist(c, compact = false, day) {
+  const k = day || E.todayKey();
+  const locked = day ? !E.chDayOpen(c, k) : k < c.start;
   if (!c.items.length) return '<div class="ly-empty">' + esc(t('chNothingToday')) + '</div>';
   return '<div class="ch-list ' + (compact ? 'compact' : '') + '">' + c.items.map(it => {
-    const ok = !!E.chItemEvent(it.id);
-    return '<div class="lv-row ch-item ' + (ok ? 'done' : '') + ' ' + (upcoming ? 'locked' : '') + '"><button class="lv-check" data-act="ch-toggle" data-id="' + c.id + '" data-item="' + it.id + '" aria-label="toggle" ' + (upcoming ? 'disabled' : '') + '>' + (ok ? icon('check') : '') + '</button>' +
-      '<button class="lv-label" data-act="ch-toggle" data-id="' + c.id + '" data-item="' + it.id + '" dir="auto" ' + (upcoming ? 'disabled' : '') + '>' + esc(it.label) + '</button>' +
+    const ok = !!E.chItemEvent(it.id, k, c.id);
+    return '<div class="lv-row ch-item ' + (ok ? 'done' : '') + ' ' + (locked ? 'locked' : '') + '"><button class="lv-check" data-act="ch-toggle" data-id="' + c.id + '" data-item="' + it.id + '" data-day="' + k + '" aria-label="toggle" ' + (locked ? 'disabled' : '') + '>' + (ok ? icon('check') : '') + '</button>' +
+      '<button class="lv-label" data-act="ch-toggle" data-id="' + c.id + '" data-item="' + it.id + '" data-day="' + k + '" dir="auto" ' + (locked ? 'disabled' : '') + '>' + esc(it.label) + '</button>' +
       (it.xp ? '<b class="num pos">' + xpt(it.xp) + '</b>' : '') + '</div>';
   }).join('') + '</div>';
+}
+function chEditBar(c, editDay) {
+  if (!editDay) return '';
+  const idx = E.chDayIndex(c, editDay);
+  const score = E.chDayScore(c, editDay);
+  return '<div class="ch-editbar"><div><b>' + esc(t('chEditingDay', { x: nf(idx), n: nf(c.days) })) + '</b>' +
+    '<span class="num">' + esc(t('chDayScore', { a: nf(score.done), b: nf(score.total) })) + ' · ' + esc(dayLabel(editDay)) + '</span></div>' +
+    '<p>' + esc(t('chEditDaysHint')) + '</p></div>';
 }
 function challengeCard(c) {
   const cs = E.chStats(c), done = c.status === 'done';
   const pct = Math.round(cs.rate * 100);
-  let h = '<section class="card ch ' + (done ? 'done' : '') + '" data-ch="' + c.id + '" id="ch-' + c.id + '">';
+  const editDay = chEditDay(c);
+  const canEditDays = !!E.chLastEditableDay(c) && E.todayKey() >= c.start;
+  let h = '<section class="card ch ' + (done ? 'done' : '') + (editDay ? ' editing' : '') + '" data-ch="' + c.id + '" id="ch-' + c.id + '">';
   h += '<div class="ch-head"><div class="ch-badge">' + (done ? '🏆' : '🗓️') + '<small class="num">' + esc(t('daysUnit', { n: nf(c.days) })) + '</small></div>' +
     '<div class="ch-title"><h3 dir="auto">' + esc(c.title) + '</h3>' + (c.desc ? '<p dir="auto">' + esc(c.desc) + '</p>' : '') + '</div>' +
     '<button class="r-del" data-act="ch-edit" data-id="' + c.id + '" aria-label="edit">' + icon('edit') + '</button></div>';
@@ -1012,8 +1039,10 @@ function challengeCard(c) {
     (!done && !cs.upcoming ? '<div class="ch-today num">' + esc(t('todayScore', { a: nf(cs.today.done), b: nf(cs.today.total) })) + '</div>' : '') +
     '<div class="ch-rate num">' + esc(t('chRate', { p: nf(pct) })) + '</div></div>';
   h += '<div class="ch-prog"><i style="width:' + Math.max(2, Math.min(100, (done ? 1 : cs.dayNum / c.days) * 100)) + '%"></i></div>';
-  h += chGrid(c);
-  if (!done) {
+  h += chEditBar(c, editDay);
+  h += chGrid(c, editDay);
+  if (editDay) h += chChecklist(c, false, editDay);
+  else if (!done) {
     h += chChecklist(c);
     if (cs.upcoming) h += '<p class="hint">' + esc(t('chUpcomingNote', { d: dateFmt(E.keyToDate(c.start), { month: 'short', day: 'numeric' }) })) + '</p>';
   }
@@ -1023,9 +1052,12 @@ function challengeCard(c) {
       (open ? '<div class="ch-proto" dir="auto">' + esc(c.protocol).replace(/\n/g, '<br>') + '</div>' : '');
   }
   h += '<div class="ch-foot"><span class="muted small">💡 ' + esc(t('chSlipNote')) + '</span></div>';
+  const editBtn = canEditDays
+    ? '<button class="btn-ghost sm ch-edit-days' + (editDay ? ' on' : '') + '" data-act="ch-edit-days" data-id="' + c.id + '">' + icon('edit') + ' ' + esc(editDay ? t('chEditDaysDone') : t('chEditDays')) + '</button>'
+    : '';
   h += '<div class="ly-acts">' + (done
-    ? '<button class="btn-ghost sm" data-act="ch-reopen" data-id="' + c.id + '">' + esc(t('chReopen')) + '</button><button class="btn-ghost sm danger" data-act="ch-delete" data-id="' + c.id + '">' + icon('trash') + ' ' + esc(t('del')) + '</button>'
-    : '<button class="btn-ghost sm danger" data-act="ch-delete" data-id="' + c.id + '">' + icon('trash') + '</button><button class="btn-primary sm ch-complete ' + (cs.finished ? 'ready' : '') + '" data-act="ch-complete" data-id="' + c.id + '">🏁 ' + esc(t('chComplete')) + ' · ' + xpt(c.bonus) + '</button>') + '</div>';
+    ? editBtn + '<button class="btn-ghost sm" data-act="ch-reopen" data-id="' + c.id + '">' + esc(t('chReopen')) + '</button><button class="btn-ghost sm danger" data-act="ch-delete" data-id="' + c.id + '">' + icon('trash') + ' ' + esc(t('del')) + '</button>'
+    : '<button class="btn-ghost sm danger" data-act="ch-delete" data-id="' + c.id + '">' + icon('trash') + '</button>' + editBtn + '<button class="btn-primary sm ch-complete ' + (cs.finished ? 'ready' : '') + '" data-act="ch-complete" data-id="' + c.id + '">🏁 ' + esc(t('chComplete')) + ' · ' + xpt(c.bonus) + '</button>') + '</div>';
   return h + '</section>';
 }
 function challengesSection() {
@@ -1050,7 +1082,9 @@ function homeChallenges() {
     return '<section class="card pinned ch-home" data-ch-home="' + c.id + '"><div class="chh-top"><span class="chh-ic">🗓️</span><button class="chh-title" data-act="ch-goto" data-id="' + c.id + '"><small>' + esc(t('chHistoryItem')) + '</small><b dir="auto">' + esc(c.title) + '</b></button>' +
       '<span class="chh-day num">' + esc(chDayLabel(c)) + '</span></div>' +
       '<div class="ch-stats"><div class="ch-today num">' + esc(t('todayScore', { a: nf(cs.today.done), b: nf(cs.today.total) })) + '</div><div class="ch-rate num">' + esc(t('chRate', { p: nf(Math.round(cs.rate * 100)) })) + '</div></div>' +
-      chGrid(c) + chChecklist(c, true) + '</section>';
+      chGrid(c) + chChecklist(c, true) +
+      (E.chLastEditableDay(c) && E.addDays(E.todayKey(), -1) >= c.start ? '<button class="btn-ghost sm ch-home-edit" data-act="ch-edit-days-go" data-id="' + c.id + '">' + icon('edit') + ' ' + esc(t('chEditDaysHome')) + '</button>' : '') +
+      '</section>';
   }).join('');
 }
 function draftItemsHtml() {
@@ -1110,11 +1144,26 @@ async function handleChallengeAction(a, el) {
       E.migrateGoals(); E.save(); closeSheet(); render(); sfx.coin(); haptic(20);
       if (!had && E.hasAnyGoal()) toast('<span class="t-ic">🛡️</span><div><b>' + esc(t('chSaved')) + '</b><span dir="auto">' + esc(title) + '</span></div>', 'up');
       return true; }
+    case 'ch-edit-days': {
+      const c = E.getChallenge(el.dataset.id); if (!c) return true;
+      if (chDayEdit[c.id]) delete chDayEdit[c.id];
+      else startChDayEdit(c);
+      sfx.tap(); render(); return true; }
+    case 'ch-edit-days-go': {
+      const c = E.getChallenge(el.dataset.id); if (!c) return true;
+      startChDayEdit(c); go('goals');
+      setTimeout(() => document.getElementById('ch-' + c.id)?.scrollIntoView({ behavior: 'smooth', block: 'center' }), 80);
+      return true; }
+    case 'ch-pick-day': {
+      const c = E.getChallenge(el.dataset.id); if (!c || !chDayEdit[c.id]) return true;
+      if (!E.chDayOpen(c, el.dataset.day)) return true;
+      chDayEdit[c.id] = el.dataset.day; sfx.tap(); haptic(8); render(); return true; }
     case 'ch-toggle': {
       const before = E.snapshot();
-      const res = E.toggleChItem(el.dataset.id, el.dataset.item); if (!res) return true;
-      if (res.undone) { E.save(); render(); toast('<span class="t-ic">↩️</span><div><b>' + esc(t('undone')) + '</b><span dir="auto">' + esc(res.e.n) + '</span></div>', ''); return true; }
-      E.reconcile(E.todayKey());
+      const day = el.dataset.day || E.todayKey();
+      const res = E.toggleChItem(el.dataset.id, el.dataset.item, day); if (!res) return true;
+      if (res.undone) { E.reconcile(day); E.save(); render(); toast('<span class="t-ic">↩️</span><div><b>' + esc(t('undone')) + '</b><span dir="auto">' + esc(res.e.n) + '</span></div>', ''); return true; }
+      E.reconcile(day);
       if (res.e.x > 0) await goalFeedback(res.e, el, before);
       else { E.save(); render(); sfx.tap(); haptic(15); }
       return true; }
