@@ -12,6 +12,13 @@ import { qrSvg } from './qr.js';
 const app = document.getElementById('app');
 let tab = 'home', logTab = 'good', histDays = 14;
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+const hasRtl = s => /[\u0590-\u08FF\uFB1D-\uFDFF\uFE70-\uFEFF]/.test(s);
+const hasLtr = s => /[A-Za-z]/.test(s);
+function chTitleHtml(text, tag = 'span') {
+  const s = String(text ?? '');
+  if (hasRtl(s) && hasLtr(s)) return '<' + tag + ' class="ch-mixed" dir="' + (getLang() === 'fa' ? 'rtl' : 'ltr') + '">' + esc(s) + '</' + tag + '>';
+  return '<' + tag + ' dir="auto">' + esc(s) + '</' + tag + '>';
+}
 const tl = r => getLang() === 'fa' ? r.tfa : r.ten;
 const S = () => E.S;
 const rateText = it => {
@@ -68,6 +75,7 @@ function render() {
   v.innerHTML = views[tab]();
   v.dataset.tab = tab;
   if (tab === 'goals') regroupGoals();
+  revealChallengeDays();
   app.querySelectorAll('#nav [data-tab]').forEach(b => b.classList.toggle('on', b.dataset.tab === tab));
   const nr = document.getElementById('nav-rank'); if (nr) { const st = E.stats(); nr.textContent = t('lv') + ' ' + nf(st.level) + ' · ' + L(st.rank); }
 }
@@ -981,9 +989,18 @@ function chDayLabel(c) {
   if (cs.finished && c.status === 'active') return t('chEnded') + ' · ' + t('dayN', { x: nf(c.days), n: nf(c.days) });
   return t('dayN', { x: nf(cs.dayNum), n: nf(c.days) });
 }
+function revealChallengeDays() {
+  document.querySelectorAll('.ch-grid.long').forEach(grid => {
+    const mark = grid.querySelector('.ch-day.sel') || grid.querySelector('.ch-day.today');
+    if (!mark) return;
+    const gridBox = grid.getBoundingClientRect();
+    const markBox = mark.getBoundingClientRect();
+    grid.scrollTop += (markBox.top - gridBox.top) - (grid.clientHeight - markBox.height) / 2;
+  });
+}
 function chGrid(c, editDay) {
   const today = E.todayKey();
-  let h = '<div class="ch-grid' + (editDay ? ' editing' : '') + '" data-grid="' + c.id + '">';
+  let h = '<div class="ch-grid' + (editDay ? ' editing' : '') + (c.days > 35 ? ' long' : '') + '" data-grid="' + c.id + '">';
   for (let i = 0; i < c.days; i++) {
     const k = E.addDays(c.start, i);
     const s = E.chDayScore(c, k);
@@ -1032,7 +1049,7 @@ function challengeCard(c) {
   const canEditDays = !!E.chLastEditableDay(c) && E.todayKey() >= c.start;
   let h = '<section class="card ch ' + (done ? 'done' : '') + (editDay ? ' editing' : '') + '" data-ch="' + c.id + '" id="ch-' + c.id + '">';
   h += '<div class="ch-head"><div class="ch-badge">' + (done ? '🏆' : '🗓️') + '<small class="num">' + esc(t('daysUnit', { n: nf(c.days) })) + '</small></div>' +
-    '<div class="ch-title"><h3 dir="auto">' + esc(c.title) + '</h3>' + (c.desc ? '<p dir="auto">' + esc(c.desc) + '</p>' : '') + '</div>' +
+    '<div class="ch-title">' + chTitleHtml(c.title, 'h3') + (c.desc ? '<p dir="auto">' + esc(c.desc) + '</p>' : '') + '</div>' +
     '<button class="r-del" data-act="ch-edit" data-id="' + c.id + '" aria-label="edit">' + icon('edit') + '</button></div>';
   if (c.motto) h += '<blockquote class="ch-motto" dir="auto"><span>“</span>' + esc(c.motto) + '<span>”</span></blockquote>';
   h += '<div class="ch-stats"><div class="ch-dayn num">' + esc(done ? t('chCompletedOn', { d: dateFmt(new Date(c.completedAt || Date.now()), { month: 'short', day: 'numeric' }) }) : chDayLabel(c)) + '</div>' +
@@ -1079,7 +1096,7 @@ function homeChallenges() {
   if (!act.length) return '';
   return act.map(c => {
     const cs = E.chStats(c);
-    return '<section class="card pinned ch-home" data-ch-home="' + c.id + '"><div class="chh-top"><span class="chh-ic">🗓️</span><button class="chh-title" data-act="ch-goto" data-id="' + c.id + '"><small>' + esc(t('chHistoryItem')) + '</small><b dir="auto">' + esc(c.title) + '</b></button>' +
+    return '<section class="card pinned ch-home" data-ch-home="' + c.id + '"><div class="chh-top"><span class="chh-ic">🗓️</span><button class="chh-title" data-act="ch-goto" data-id="' + c.id + '"><small>' + esc(t('chHistoryItem')) + '</small>' + chTitleHtml(c.title, 'b') + '</button>' +
       '<span class="chh-day num">' + esc(chDayLabel(c)) + '</span></div>' +
       '<div class="ch-stats"><div class="ch-today num">' + esc(t('todayScore', { a: nf(cs.today.done), b: nf(cs.today.total) })) + '</div><div class="ch-rate num">' + esc(t('chRate', { p: nf(Math.round(cs.rate * 100)) })) + '</div></div>' +
       chGrid(c) + chChecklist(c, true) +
@@ -1121,7 +1138,7 @@ function challengeVictoryOverlay(c, xp) {
   sfx.up(); haptic([40, 60, 40, 60, 160]); setTimeout(() => confetti(['#34d399', '#facc15', '#22d3ee', '#fff']), 200);
   return overlay('<div class="ov-bg"></div><div class="ov-rays"></div><div class="ov-box" style="--t1:#34d399;--t2:#facc15">' +
     '<div class="ov-kick">' + esc(t('chCompleted')) + '</div><div class="boss-skull">🏆</div>' +
-    '<div class="ov-rank" dir="auto">' + esc(c.title) + '</div>' +
+    '<div class="ov-rank">' + chTitleHtml(c.title, 'span') + '</div>' +
     '<div class="ov-lv num"><span class="new">' + xpt(xp) + '</span></div>' +
     '<div class="ov-msg">' + esc(t('chRate', { p: nf(Math.round(E.chStats(c).rate * 100)) })) + ' · ' + esc(t('daysUnit', { n: nf(c.days) })) + '</div>' +
     '<button class="btn-primary" data-close>' + esc(t('continue')) + '</button></div>', 'up ch-ov');
