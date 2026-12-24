@@ -13,6 +13,7 @@ export function emptyMeta() {
     fields: {},
     tombs: { events: {}, custom: {}, levers: {}, rules: {}, victories: {}, challenges: {} },
     items: { custom: {}, levers: {}, rules: {}, victories: {}, challenges: {} },
+    chTicks: {},
     clearedAt: 0,
   };
 }
@@ -22,6 +23,7 @@ export function cloneMeta(m) {
   if (!m || typeof m !== 'object') return base;
   base.fields = { ...(m.fields || {}) };
   base.clearedAt = +m.clearedAt || 0;
+  base.chTicks = { ...(m.chTicks || {}) };
   for (const k of Object.keys(base.tombs)) {
     base.tombs[k] = { ...((m.tombs && m.tombs[k]) || {}) };
     base.items[k] = { ...((m.items && m.items[k]) || {}) };
@@ -88,6 +90,7 @@ export function mergeMeta(a, b) {
   const A = cloneMeta(a), B = cloneMeta(b), out = emptyMeta();
   out.clearedAt = Math.max(A.clearedAt, B.clearedAt);
   out.fields = maxMap(A.fields, B.fields);
+  out.chTicks = maxMap(A.chTicks, B.chTicks);
   for (const k of Object.keys(out.tombs)) {
     out.tombs[k] = maxMap(A.tombs[k], B.tombs[k]);
     out.items[k] = maxMap(A.items[k], B.items[k]);
@@ -155,11 +158,22 @@ function mergeById(kind, localList, remoteList, meta, preferLocalFirst) {
   return out;
 }
 
-function eventAlive(e, meta) {
+function chTickKey(e, dayStart) {
+  if (!e || e.k !== 'ch' || !e.a) return null;
+  return (e.c || '') + '\t' + e.a + '\t' + dayKey(e.t, dayStart);
+}
+
+function eventAlive(e, meta, dayStart) {
   const tomb = meta.tombs.events[e.id] || 0;
   if (tomb) return false;
   const mt = e.mt || e.t || 0;
   if (meta.clearedAt && mt < meta.clearedAt) return false;
+  const tickKey = chTickKey(e, dayStart);
+  if (tickKey) {
+    const tickTomb = (meta.chTicks && meta.chTicks[tickKey]) || 0;
+    // A later unmark wins over a stale copy of the same day's tick, even if the other device still has a different event id.
+    if (tickTomb && tickTomb > mt) return false;
+  }
   return true;
 }
 
@@ -265,7 +279,7 @@ export function mergeStates(localState, remoteState, localMeta, remoteMeta) {
     if (!e || !e.id) continue;
     if (!evMap.has(e.id)) evMap.set(e.id, clone(e));
   }
-  let events = [...evMap.values()].filter(e => eventAlive(e, meta));
+  let events = [...evMap.values()].filter(e => eventAlive(e, meta, out.dayStart || 4));
   events = dedupeEvents(events, out.dayStart || 4);
   out.events = events;
   out.ach = mergeAch(L.ach, R.ach);
@@ -295,9 +309,14 @@ export function noteLocalChanges(prev, next, meta, now = Date.now()) {
     }
     for (const id of p.keys()) if (!n.has(id)) m.tombs[kind][id] = now;
   };
-  const prevIds = new Set((prev.events || []).map(e => e.id));
   const nextIds = new Set((next.events || []).map(e => e.id));
-  for (const id of prevIds) if (!nextIds.has(id)) m.tombs.events[id] = now;
+  const dayStart = (next && next.dayStart) || (prev && prev.dayStart) || 4;
+  for (const e of (prev.events || [])) {
+    if (nextIds.has(e.id)) continue;
+    m.tombs.events[e.id] = now;
+    const tickKey = chTickKey(e, dayStart);
+    if (tickKey) m.chTicks[tickKey] = now;
+  }
   track('custom', prev.custom, next.custom);
   track('levers', prev.goals && prev.goals.levers, next.goals && next.goals.levers);
   track('rules', prev.goals && prev.goals.rules, next.goals && next.goals.rules);
@@ -309,7 +328,11 @@ export function noteLocalChanges(prev, next, meta, now = Date.now()) {
 export function noteReset(prev, meta, now = Date.now()) {
   const m = cloneMeta(meta);
   m.clearedAt = now;
-  for (const e of (prev && prev.events) || []) m.tombs.events[e.id] = now;
+  for (const e of (prev && prev.events) || []) {
+    m.tombs.events[e.id] = now;
+    const tickKey = chTickKey(e, (prev && prev.dayStart) || 4);
+    if (tickKey) m.chTicks[tickKey] = now;
+  }
   for (const c of (prev && prev.custom) || []) m.tombs.custom[c.id] = now;
   const g = (prev && prev.goals) || {};
   for (const x of g.levers || []) m.tombs.levers[x.id] = now;

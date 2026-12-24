@@ -4,7 +4,7 @@ import { roman } from './i18n.js';
 
 const KEY = 'liferpg.v1';
 export const DAY = 86400000;
-export const APP_VERSION = '1.3.3';
+export const APP_VERSION = '1.3.4';
 
 export function defaults() {
   return { v: 1, created: Date.now(), name: '', lang: 'en', sound: true, haptics: true, dayStart: 4, photo: null,
@@ -376,11 +376,27 @@ export function deleteChallenge(id) {
 export const chEnd = c => addDays(c.start, c.days - 1);
 export function chDayIndex(c, k = todayKey()) { return daysBetween(c.start, k) + 1; }
 const chEvents = () => S.events.filter(e => e.k === 'ch');
-export function chItemEvent(itemId, k = todayKey()) { return S.events.find(e => e.k === 'ch' && e.a === itemId && dayKey(e.t) === k); }
+export function chItemEvent(itemId, k = todayKey(), challengeId) {
+  return S.events.find(e => e.k === 'ch' && e.a === itemId && dayKey(e.t) === k && (!challengeId || e.c === challengeId));
+}
 export function chDayScore(c, k) {
   const ids = new Set(c.items.map(i => i.id));
   const done = new Set(S.events.filter(e => e.k === 'ch' && e.c === c.id && ids.has(e.a) && dayKey(e.t) === k).map(e => e.a));
   return { done: done.size, total: c.items.length };
+}
+// A challenge day can be edited when it has started, is not in the future, and still belongs to the run.
+export function chDayOpen(c, k) {
+  if (!c || !k) return false;
+  const today = todayKey(), end = chEnd(c);
+  if (k < c.start || k > today || k > end) return false;
+  if (c.status === 'done' && c.completedDay && k > c.completedDay) return false;
+  return true;
+}
+export function chLastEditableDay(c) {
+  const today = todayKey(), end = chEnd(c);
+  let last = today < end ? today : end;
+  if (c.status === 'done' && c.completedDay && c.completedDay < last) last = c.completedDay;
+  return last < c.start ? null : last;
 }
 export function chStats(c) {
   const today = todayKey(), end = chEnd(c);
@@ -395,15 +411,20 @@ export function chStats(c) {
   return { idx, dayNum: Math.max(0, Math.min(c.days, idx)), upcoming: idx < 1, finished: today > end, end,
     today: chDayScore(c, today), rate: counted ? sum / counted : 0, perfectDays: full, countedDays: counted };
 }
-export function toggleChItem(challengeId, itemId) {
-  const c = getChallenge(challengeId); if (!c || c.status !== 'active') return null;
+export function toggleChItem(challengeId, itemId, k = todayKey()) {
+  const c = getChallenge(challengeId); if (!c) return null;
   const it = c.items.find(i => i.id === itemId); if (!it) return null;
   const today = todayKey();
-  if (today < c.start) return null; // not started yet
-  const done = chItemEvent(itemId);
-  if (done) { removeEvent(done.id); return { undone: true, e: done }; }
-  const e = { id: uid(), t: Date.now(), a: itemId, c: c.id, q: 1, x: it.xp, s: 'none', u: 'once', k: 'ch', n: it.label, cn: c.title, m: 1 };
-  insert(e); return { undone: false, e };
+  // Normal view still ticks today on an active challenge, including the day after the listed duration.
+  const liveToday = k === today && c.status === 'active' && today >= c.start;
+  if (!liveToday && !chDayOpen(c, k)) return null;
+  const matches = S.events.filter(e => e.k === 'ch' && e.a === itemId && e.c === c.id && dayKey(e.t) === k);
+  if (matches.length) {
+    for (const ev of matches) removeEvent(ev.id);
+    return { undone: true, e: matches[0], k };
+  }
+  const e = { id: uid(), t: k === today ? Date.now() : dayTs(k), a: itemId, c: c.id, q: 1, x: it.xp, s: 'none', u: 'once', k: 'ch', n: it.label, cn: c.title, m: 1 };
+  insert(e); return { undone: false, e, k };
 }
 export function completeChallenge(id) {
   const c = getChallenge(id); if (!c || c.status !== 'active') return null;
