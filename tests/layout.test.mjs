@@ -18,12 +18,14 @@ const compact = css.replace(/\s+/g, '');
 
 console.log('layout: desktop Home stacks challenge cards instead of pinning them to one cell');
 {
-  assert(compact.includes('#view[data-tab="home"]>.pinned:not(.ch-home),#view[data-tab="home"]>.aimless{grid-row:1}'),
-    'only the mission/aimless card is pinned to desktop Home row 1');
-  assert(!compact.includes('#view[data-tab="home"]>.pinned,#view[data-tab="home"]>.aimless{grid-row:1}'),
-    'challenge cards are no longer forced into the same desktop Home row as the mission card');
+  assert(compact.includes('#view[data-tab="home"]>.pinned:not(.ch-home),#view[data-tab="home"]>.aimless,#view[data-tab="home"]>.aimless-soft{grid-row:auto}'),
+    'mission and aimless cards auto-place on desktop Home instead of sharing a stretched row');
+  assert(!compact.includes('#view[data-tab="home"]>.hero{grid-row:1/span40}'),
+    'the hero no longer spans dozens of rows and leave a gap above Skills');
   assert(compact.includes('#view[data-tab="home"]>.ch-home{grid-row:auto}'),
     'each Home challenge card auto-places onto its own row');
+  assert(compact.includes('grid-auto-flow:dense'),
+    'desktop Home backfills the left column so Skills sits under the hero');
   assert(main.includes('class="card pinned ch-home"'),
     'Home still renders one challenge card per active challenge');
 }
@@ -49,8 +51,8 @@ console.log('layout: mixed Persian/English titles keep stored order without rewr
 
 console.log('layout: version and service worker cache bump together');
 {
-  assert(engine.includes("export const APP_VERSION = '1.3.5'"), 'app version is 1.3.5');
-  assert(sw.includes("const VERSION = 'life-rpg-sync-135'"), 'service worker cache name is life-rpg-sync-135');
+  assert(engine.includes("export const APP_VERSION = '2.0.0'"), 'app version is 2.0.0');
+  assert(sw.includes("const VERSION = 'life-rpg-launch-200'"), 'service worker cache name is life-rpg-launch-200');
 }
 
 if (failed) {
