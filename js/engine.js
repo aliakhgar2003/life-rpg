@@ -1,14 +1,15 @@
 // Life RPG — game engine: state, XP math, streaks, quests, achievements
-import { SKILLS, ACTIVITIES, HABITS, RANKS, QUESTS, ACHIEVEMENTS, PRESTIGE_START, PRESTIGE_STEP, SWEEP_BONUS } from './content.js';
+import { SKILLS, ACTIVITIES, HABITS, LEGACY_ITEMS, RANKS, ACHIEVEMENTS, PRESTIGE_START, PRESTIGE_STEP, SWEEP_BONUS, XP_RULES, suggestedXp, defaultQty } from './content.js';
 import { roman } from './i18n.js';
 
 const KEY = 'liferpg.v1';
 export const DAY = 86400000;
-export const APP_VERSION = '1.3.5';
+export const APP_VERSION = '2.0.0';
+export { XP_RULES, suggestedXp, defaultQty };
 
 export function defaults() {
-  return { v: 1, created: Date.now(), name: '', lang: 'en', sound: true, haptics: true, dayStart: 4, photo: null,
-    events: [], custom: [], ach: {}, tracked: ['porn', 'scroll', 'junk'], lastBackup: 0, lastWeekShown: '', flags: {}, welcomed: false };
+  return { v: 2, created: Date.now(), name: '', lang: 'en', sound: true, haptics: true, dayStart: 4, photo: null,
+    events: [], custom: [], ach: {}, tracked: [], lastBackup: 0, lastWeekShown: '', flags: {}, welcomed: false };
 }
 export let S = defaults();
 let C = null;
@@ -22,7 +23,7 @@ export function setOnReplace(fn) { onReplace = fn; }
 export function load() {
   try { const raw = localStorage.getItem(KEY); if (raw) S = Object.assign(defaults(), JSON.parse(raw)); } catch (e) { console.error(e); }
   S.events.sort((a, b) => a.t - b.t);
-  migrateGoals(); migrateChallenges();
+  migrateGoals(); migrateChallenges(); migrateCatalog();
   dirty(); lastSaved = cloneState(); return S;
 }
 export function save() {
@@ -33,7 +34,7 @@ export function save() {
   if (!suppressSaveHook && afterSave) afterSave(prev, next);
 }
 export function replaceState(obj) {
-  S = Object.assign(defaults(), obj); S.events.sort((a, b) => a.t - b.t); migrateGoals(); migrateChallenges();
+  S = Object.assign(defaults(), obj); S.events.sort((a, b) => a.t - b.t); migrateGoals(); migrateChallenges(); migrateCatalog();
   suppressSaveHook = true;
   try { save(); } finally { suppressSaveHook = false; }
   lastSaved = cloneState();
@@ -42,14 +43,14 @@ export function replaceState(obj) {
 export function applyMergedState(obj) {
   suppressSaveHook = true;
   try {
-    S = Object.assign(defaults(), obj); S.events.sort((a, b) => a.t - b.t); migrateGoals(); migrateChallenges();
+    S = Object.assign(defaults(), obj); S.events.sort((a, b) => a.t - b.t); migrateGoals(); migrateChallenges(); migrateCatalog();
     try { localStorage.setItem(KEY, JSON.stringify(S)); } catch (e) { console.error(e); }
     dirty(); lastSaved = cloneState();
   } finally { suppressSaveHook = false; }
 }
 export function resetAll() {
   const prev = cloneState();
-  const lang = S.lang; S = defaults(); S.lang = lang; S.welcomed = true; migrateGoals(); migrateChallenges();
+  const lang = S.lang; S = defaults(); S.lang = lang; S.welcomed = true; migrateGoals(); migrateChallenges(); migrateCatalog();
   suppressSaveHook = true;
   try { save(); } finally { suppressSaveHook = false; }
   lastSaved = cloneState();
@@ -90,9 +91,33 @@ export function rankLadder() {
 }
 
 // ---------- Items ----------
-export function allItems() { return [...ACTIVITIES, ...HABITS, ...S.custom]; }
-export function item(id) { return allItems().find(a => a.id === id); }
+export function catalog() { return Array.isArray(S.custom) ? S.custom : []; }
+export function allItems() { return [...ACTIVITIES, ...HABITS, ...catalog()]; }
+export function item(id) { return allItems().find(a => a.id === id) || LEGACY_ITEMS.find(a => a.id === id); }
 export const skill = id => SKILLS.find(s => s.id === id);
+export function goodItems() { return catalog().filter(a => !a.bad); }
+export function badItems() { return catalog().filter(a => a.bad); }
+
+// Existing personal saves used built-in IDs. Copy only the items that player actually used.
+export function migrateCatalog() {
+  if (!Array.isArray(S.custom)) S.custom = [];
+  if (!Array.isArray(S.tracked)) S.tracked = [];
+  const have = new Set(S.custom.map(c => c.id));
+  const used = new Set(S.tracked);
+  for (const e of S.events || []) if (e && e.a) used.add(e.a);
+  for (const it of LEGACY_ITEMS) {
+    if (!used.has(it.id) || have.has(it.id)) continue;
+    S.custom.push({
+      id: it.id, custom: true, migrated: true, name: it.en, en: it.en, fa: it.fa,
+      emoji: it.emoji, skill: it.skill, unit: it.unit, xp: it.xp, def: it.def || defaultQty(it.unit), bad: !!it.bad,
+    });
+    have.add(it.id);
+  }
+  const known = new Set([...catalog().map(c => c.id), ...LEGACY_ITEMS.map(c => c.id)]);
+  S.tracked = S.tracked.filter(id => known.has(id) && (item(id)?.bad));
+  S.v = 2;
+  return S.custom;
+}
 
 // ---------- Days ----------
 const pad = n => String(n).padStart(2, '0');
@@ -116,7 +141,7 @@ export function removeEvent(id) { const i = S.events.findIndex(e => e.id === id)
 
 // ---------- Stats (memoized) ----------
 const emptyDay = () => ({ pos: 0, neg: 0, core: 0, skills: {}, skillPos: {}, skillMin: {}, bad: 0, acts: {}, quests: {}, list: [] });
-const ACTIVE_MIN = 30;
+const ACTIVE_MIN = XP_RULES.streakMin;
 export function stats() {
   if (C) return C;
   let total = 0, gained = 0, lost = 0, goodCount = 0, questCount = 0, sweeps = 0;
@@ -152,7 +177,7 @@ export function stats() {
   let form = 'Steady';
   if (n7 < 0) form = 'Collapse'; else if (n7 >= 1500 && n7 >= p7) form = 'Fire'; else if (n7 > p7 * 1.15) form = 'Rising'; else if (n7 < p7 * 0.85) form = 'Slipping';
   C = { total, gained, lost, lvl, level: lvl.level, rank: rankFor(lvl.level), next: nextRank(lvl.level), skills, byDay, streak, bestStreak: best,
-    mult: multFor(today, byDay), goodCount, questCount, sweeps, min, qty, uses, minSkill, form, n7, p7, today: byDay.get(today) || emptyDay() };
+    mult: multFor(today, byDay), goodCount, questCount, sweeps, min, qty, uses,     minSkill, form, n7, p7, today: byDay.get(today) || emptyDay(), catalogCount: catalog().length };
   return C;
 }
 export function dayData(k) { return stats().byDay.get(k) || emptyDay(); }
@@ -168,37 +193,114 @@ export function cleanStreak(hid) {
 }
 
 // ---------- Logging ----------
+function minutesOf(unit, q) {
+  if (unit === 'min') return q;
+  if (unit === 'hours') return q * 60;
+  return 0;
+}
+function loggedMinutes(id, k) {
+  return S.events.filter(e => e.a === id && dayKey(e.t) === k && (e.u === 'min' || e.u === 'hours'))
+    .reduce((n, e) => n + minutesOf(e.u, e.q), 0);
+}
+function alreadyLoggedOnce(id, k) {
+  return S.events.some(e => e.a === id && dayKey(e.t) === k);
+}
+// Positive time XP: first 60 min full, next 60 at 50%, then 25%. Penalties stay linear.
+export function timeXp(ratePerMin, fromMin, addMin) {
+  let xp = 0, m = Math.max(0, fromMin), left = Math.max(0, addMin);
+  const bands = [[0, XP_RULES.fullMinutes, 1], [XP_RULES.fullMinutes, XP_RULES.halfMinutes, 0.5], [XP_RULES.halfMinutes, Infinity, 0.25]];
+  while (left > 0) {
+    const band = bands.find(([, end]) => m < end) || bands[bands.length - 1];
+    const take = Math.min(left, band[1] - m);
+    xp += take * ratePerMin * band[2];
+    m += take; left -= take;
+  }
+  return xp;
+}
 export function preview(it, q, back = 0) {
   const k = dayKey(Date.now() - back * DAY);
-  const base = it.xp * (it.unit === 'once' ? 1 : q);
+  const qty = it.unit === 'once' ? 1 : q;
+  let base = it.xp * qty;
+  let faded = false;
+  if (it.xp > 0 && (it.unit === 'min' || it.unit === 'hours')) {
+    const rate = it.unit === 'hours' ? it.xp / 60 : it.xp;
+    const add = minutesOf(it.unit, qty);
+    base = timeXp(rate, loggedMinutes(it.id, k), add);
+    faded = loggedMinutes(it.id, k) >= XP_RULES.fullMinutes || add + loggedMinutes(it.id, k) > XP_RULES.fullMinutes;
+  }
   const m = base > 0 ? multFor(k) : 1;
-  return { base, m, x: Math.round(base * m) };
+  return { base, m, x: Math.round(base * m), faded, blocked: it.unit === 'once' && alreadyLoggedOnce(it.id, k) };
+}
+export function saveCustom(data, id) {
+  migrateCatalog();
+  const bad = !!data.bad;
+  const unit = ['min', 'reps', 'times', 'hours', 'once'].includes(data.unit) ? data.unit : 'once';
+  const mag = Math.max(1, Math.min(5000, Math.abs(Math.round(+data.xp || suggestedXp(unit, bad)))));
+  const row = {
+    id: id || ('c_' + uid()), custom: true,
+    name: String(data.name || '').trim().slice(0, 40),
+    emoji: String(data.emoji || (bad ? '⚠️' : '⭐')).slice(0, 4),
+    skill: SKILLS.some(s => s.id === data.skill) ? data.skill : 'mind',
+    unit, xp: bad ? -mag : mag, def: defaultQty(unit), bad,
+  };
+  if (!row.name) return null;
+  const i = S.custom.findIndex(c => c.id === row.id);
+  if (i >= 0) S.custom[i] = { ...S.custom[i], ...row };
+  else S.custom.push(row);
+  return row;
+}
+export function deleteCustom(id) {
+  S.custom = catalog().filter(c => c.id !== id);
+  S.tracked = (S.tracked || []).filter(x => x !== id);
 }
 export function logActivity(id, q, back = 0) {
   const it = item(id); if (!it) return null;
   const t = Date.now() - back * DAY; const p = preview(it, q, back);
+  if (p.blocked) return null;
   const e = { id: uid(), t, a: id, q: it.unit === 'once' ? 1 : q, x: p.x, s: it.skill, u: it.unit, m: p.m };
-  if (it.custom) { e.n = it.name; e.em = it.emoji; }
+  if (it.custom) { e.n = it.name || it.en; e.em = it.emoji; }
   insert(e); return e;
 }
 
 // ---------- Quests ----------
+export function questPool() {
+  const goods = goodItems();
+  const pool = [
+    { id: 'q_xp', kind: 'xp', target: XP_RULES.questXp, reward: 40, en: 'Earn ' + XP_RULES.questXp + ' XP today', fa: 'امروز ' + XP_RULES.questXp + ' XP بگیر' },
+    { id: 'q_logs', kind: 'logs', target: 3, reward: 30, en: 'Log 3 good actions', fa: '۳ کار خوب ثبت کن' },
+    { id: 'q_skills2', kind: 'skills', target: Math.min(2, Math.max(1, new Set(goods.map(i => i.skill)).size)), reward: 40, en: 'Train 2 different skills', fa: '۲ مهارت مختلف را تمرین بده' },
+  ];
+  for (const sk of SKILLS) {
+    if (goods.some(i => i.skill === sk.id && (i.unit === 'min' || i.unit === 'hours'))) {
+      pool.push({ id: 'q_' + sk.id + '30', kind: 'skillMin', skill: sk.id, target: 30, reward: 35,
+        en: 'Spend 30 min on ' + sk.en, fa: '۳۰ دقیقه برای ' + sk.fa });
+    }
+  }
+  if (badItems().length) pool.push({ id: 'q_clean', kind: 'clean', target: 1, reward: 50, en: 'Clean day: zero slips (claim after 21:00)', fa: 'روز پاک: صفر لغزش (بعد از ۲۱:۰۰ بگیر)' });
+  if ((S.goals?.levers || []).length) pool.push({ id: 'q_levers', kind: 'levers', target: 1, reward: 25, en: 'Complete a daily lever', fa: 'یک اهرم روزانه را انجام بده' });
+  if (goods.length < 2) pool[2] = { id: 'q_one', kind: 'logs', target: 1, reward: 20, en: 'Log one good action', fa: 'یک کار خوب ثبت کن' };
+  return pool;
+}
 export function questsFor(k) {
+  const pool = questPool();
+  if (!catalog().length) return [];
   let h = 2166136261; for (const ch of k) h = Math.imul(h ^ ch.charCodeAt(0), 16777619) >>> 0;
-  const pool = [...QUESTS], out = [], used = new Set();
-  while (out.length < 3 && pool.length) {
+  const bag = [...pool], out = [], used = new Set();
+  while (out.length < 3 && bag.length) {
     h = (Math.imul(h, 1103515245) + 12345) >>> 0;
-    const q = pool.splice(h % pool.length, 1)[0];
+    const q = bag.splice(h % bag.length, 1)[0];
     const tag = q.skill || q.act || q.kind; if (used.has(tag)) continue; used.add(tag); out.push(q);
   }
   return out;
 }
-export function questProgress(q, d) {
+export function questProgress(q, d, k = todayKey()) {
   switch (q.kind) {
     case 'skillMin': return d.skillMin[q.skill] || 0;
     case 'actQty': return d.acts[q.act] || 0;
     case 'xp': return d.core;
     case 'skills': return Object.keys(d.skillPos).length;
+    case 'logs': return new Set(d.list.filter(e => !e.k && e.x > 0).map(e => e.a)).size;
+    case 'levers': return S.events.filter(e => e.k === 'lv' && dayKey(e.t) === k).length;
     case 'clean': return d.bad === 0 && d.core > 0 ? 1 : 0;
   }
   return 0;
@@ -213,13 +315,13 @@ export function reconcile(k) {
   for (const q of qs) {
     const d = dayData(k);
     const ev = d.quests[q.id];
-    const done = questProgress(q, d) >= q.target;
+    const done = questProgress(q, d, k) >= q.target;
     if (q.kind === 'clean') { if (ev && d.bad > 0) removeEvent(ev.id); continue; }
     if (done && !ev && recent) { const e = { id: uid(), t: dayTs(k), a: q.id, q: 1, x: q.reward, s: 'bonus', u: 'once', k: 'q', m: 1 }; insert(e); added.push(q); }
     else if (!done && ev) removeEvent(ev.id);
   }
   const d = dayData(k);
-  const all = qs.every(q => d.quests[q.id]);
+  const all = qs.length === 3 && qs.every(q => d.quests[q.id]);
   if (all && !d.quests.sweep && recent) { insert({ id: uid(), t: dayTs(k) + 1, a: 'sweep', q: 1, x: SWEEP_BONUS, s: 'bonus', u: 'once', k: 'q', m: 1 }); added.push({ id: 'sweep', reward: SWEEP_BONUS }); }
   else if (!all && d.quests.sweep) removeEvent(d.quests.sweep.id);
   return added;
@@ -233,7 +335,8 @@ export function claimClean(k) {
 // ---------- Achievements ----------
 export function checkAchievements() {
   const st = stats();
-  const s = { ...st, level: st.level, pornBest: cleanStreak('porn').best, phoenix: S.flags.phoenix };
+  const cleanBest = Math.max(0, ...(S.tracked || []).map(id => cleanStreak(id).best), 0);
+  const s = { ...st, level: st.level, cleanBest, catalogCount: catalog().length, phoenix: S.flags.phoenix };
   const fresh = [];
   for (const a of ACHIEVEMENTS) if (!S.ach[a.id] && a.check(s)) { S.ach[a.id] = Date.now(); fresh.push(a); }
   return fresh;
@@ -266,7 +369,7 @@ export const LAYER_COLORS = {
 export function goalDefaults() {
   return { vision: { text: '', notes: '' }, anti: { text: '', notes: '' }, mission: { text: '', notes: '' },
     boss: { name: '', date: '', reward: 250, notes: '' }, levers: [], rules: [], victories: [],
-    aimlessPenaltyXp: 25, lastAimlessPenaltyDay: null };
+    aimlessPenaltyXp: 0, lastAimlessPenaltyDay: null };
 }
 // fills in the goals block for old saves / old backups; never invents goals
 export function migrateGoals() {
@@ -274,7 +377,7 @@ export function migrateGoals() {
   const g = S.goals && typeof S.goals === 'object' ? S.goals : {};
   for (const k of ['vision', 'anti', 'mission', 'boss']) g[k] = Object.assign({}, d[k], g[k] || {});
   for (const k of ['levers', 'rules', 'victories']) if (!Array.isArray(g[k])) g[k] = [];
-  if (!Number.isFinite(+g.aimlessPenaltyXp) || g.aimlessPenaltyXp == null) g.aimlessPenaltyXp = 25;
+  if (!Number.isFinite(+g.aimlessPenaltyXp) || g.aimlessPenaltyXp == null) g.aimlessPenaltyXp = 0;
   g.aimlessPenaltyXp = Math.max(0, Math.min(1000, Math.round(+g.aimlessPenaltyXp)));
   // first run of this feature: start the clock today, never charge for days before it existed
   if (!g.lastAimlessPenaltyDay) g.lastAimlessPenaltyDay = todayKey();

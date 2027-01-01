@@ -1,5 +1,5 @@
 // Life RPG — UI
-import { SKILLS, ACTIVITIES, HABITS, QUESTS, ACHIEVEMENTS, UNIT_CHIPS, PRESTIGE_STEP } from './content.js';
+import { SKILLS, ACHIEVEMENTS, UNIT_CHIPS, PRESTIGE_STEP, suggestedXp, defaultQty } from './content.js';
 import { t, nf, sn, xpt, ltr, L, setLang, getLang, dateFmt } from './i18n.js';
 import * as E from './engine.js';
 import { avatarSVG, TIER_COLORS } from './avatar.js';
@@ -22,9 +22,12 @@ function chTitleHtml(text, tag = 'span') {
 const tl = r => getLang() === 'fa' ? r.tfa : r.ten;
 const S = () => E.S;
 const rateText = it => {
-  const v = ltr((it.xp > 0 ? '+' : '−') + nf(Math.abs(it.xp)) + ' XP');
-  return v + ({ min: t('perMin'), reps: t('perRep'), times: t('perTime'), hours: t('perHour'), once: '' }[it.unit] || '');
+  const unit = getLang() === 'fa'
+    ? ({ min: 'در دقیقه', reps: 'در تکرار', times: 'هر بار', hours: 'در ساعت', once: '' }[it.unit] || '')
+    : ({ min: t('perMin'), reps: t('perRep'), times: t('perTime'), hours: t('perHour'), once: '' }[it.unit] || '');
+  return ltr((it.xp > 0 ? '+' : '−') + nf(Math.abs(it.xp)) + ' XP' + (unit ? ' ' + unit : ''));
 };
+const locDigits = s => getLang() === 'fa' ? String(s ?? '').replace(/\d/g, d => '۰۱۲۳۴۵۶۷۸۹'[d]) : String(s ?? '');
 const unitLabel = (u, q) => u === 'once' ? '' : nf(q) + ' ' + t('unit_' + u);
 const skillGrad = s => '--c1:' + s.c1 + ';--c2:' + s.c2;
 const tierStyle = tier => { const [a, b] = TIER_COLORS[tier]; return '--t1:' + a + ';--t2:' + b; };
@@ -40,7 +43,7 @@ function evName(e) {
   if (e.k === 'ch') { const c = E.getChallenge(e.c); const it = c && c.items.find(i => i.id === e.a); return (it ? it.label : e.n || '') + ' · ' + (c ? c.title : e.cn || t('chHistoryItem')); }
   if (e.k === 'chb') { const c = E.getChallenge(e.c); return '🏆 ' + t('chBonusLog') + ': ' + (c ? c.title : e.n || ''); }
   if (e.k === 'boss') return '👹 ' + t('bossDefeated') + ': ' + (e.n || '');
-  if (e.k === 'q') { if (e.a === 'sweep') return t('sweep'); const q = QUESTS.find(q => q.id === e.a); return q ? L(q) : t('quest'); }
+  if (e.k === 'q') { if (e.a === 'sweep') return t('sweep'); const q = E.questPool().find(q => q.id === e.a) || E.questsFor(E.dayKey(e.t)).find(q => q.id === e.a); return q ? L(q) : t('quest'); }
   const it = E.item(e.a); return it ? L(it) : (e.n || '?');
 }
 function evEmoji(e) { if (e.k === 'ch') return '🗓️'; if (e.k === 'chb') return '🏆'; if (e.k === 'pen') return '🧭'; if (e.k === 'lv') return '🕹️'; if (e.k === 'boss') return '👹'; if (e.k === 'q') return e.a === 'sweep' ? '🧹' : '📜'; const it = E.item(e.a); return it ? it.emoji : (e.em || '⭐'); }
@@ -97,7 +100,7 @@ function renderHome() {
   let h = `<section class="hero" style="${tierStyle(r.tier)}">
     <div class="hero-glow"></div>
     <button class="hero-av" data-act="ladder" aria-label="rank ladder">${avatarSVG({ tier: r.tier, photo: s.photo, badge: t('lv') + ' ' + nf(st.level), size: 150 })}</button>
-    <div class="hero-name">${esc(s.name || 'Player')}</div>
+    <div class="hero-name">${esc(s.name || t('playerFallback'))}</div>
     <button class="rank-name tier${r.tier}" data-act="ladder">${esc(L(r))}</button>
     <div class="tagline">“${esc(tl(r))}”</div>
     <div class="hero-bar">${levelBar(st)}</div>
@@ -108,10 +111,11 @@ function renderHome() {
       <div class="chip today ${td.pos + td.neg < 0 ? 'neg' : ''}">${icon('clock')}<span>${t('today')}</span><b class="num">${sn(td.pos + td.neg)}</b></div>
     </div>
   </section>`;
+  if (!E.catalog().length) h += emptyBoard();
   h += pinnedMission();
   if (s.events.length > 15 && Date.now() - (s.lastBackup || s.created) > 14 * E.DAY)
     h += `<button class="nudge" data-act="go-settings">${icon('download')}<span>${t('backupNudge')}</span></button>`;
-  h += questsCard(E.todayKey());
+  if (E.catalog().length) h += questsCard(E.todayKey());
   // skills
   h += `<section class="card h-skills"><div class="card-h"><h2>${t('skills')}</h2></div><div class="skills">`;
   for (const sk of SKILLS) {
@@ -136,30 +140,38 @@ function renderHome() {
     h += `</div></section>`;
   }
   // quick log
-  const used = Object.entries(st.uses).filter(([id]) => { const it = E.item(id); return it && !it.bad; }).sort((a, b) => b[1] - a[1]).map(([id]) => id);
-  const quick = [...new Set([...used, 'gym', 'study', 'deepwork', 'postponed', 'sleep', 'read'])].slice(0, 6).map(id => E.item(id)).filter(Boolean);
-  h += `<section class="card h-quick"><div class="card-h"><h2>${t('quickLog')}</h2><button class="link" data-tab="log">${t('seeAll')}</button></div><div class="grid">${quick.map(tile).join('')}</div></section>`;
+  const used = Object.entries(st.uses).filter(([id]) => { const it = E.item(id); return it && !it.bad && E.catalog().some(c => c.id === id); }).sort((a, b) => b[1] - a[1]).map(([id]) => id);
+  const rest = E.goodItems().map(it => it.id);
+  const quick = [...new Set([...used, ...rest])].slice(0, 6).map(id => E.item(id)).filter(Boolean);
+  if (quick.length) h += `<section class="card h-quick"><div class="card-h"><h2>${t('quickLog')}</h2><button class="link" data-tab="log">${t('seeAll')}</button></div><div class="act-list">${quick.map(tile).join('')}</div></section>`;
   return h;
+}
+function emptyBoard() {
+  return `<section class="card empty-board"><div class="empty-orb" aria-hidden="true"></div>
+    <h2>${esc(t('emptyBoardTitle'))}</h2><p>${esc(t('emptyBoardBody'))}</p>
+    <div class="btns"><button class="btn-primary sm" data-act="custom" data-skill="mind">${icon('plus')} ${esc(t('addFirstGood'))}</button>
+    <button class="btn-ghost" data-act="custom" data-bad="1">${esc(t('addFirstBad'))}</button></div></section>`;
 }
 function questsCard(k) {
   const qs = E.questsFor(k), d = E.dayData(k);
   const done = qs.filter(q => d.quests[q.id]).length;
-  let h = `<section class="card quests"><div class="card-h"><h2>${icon('star')} ${t('quests')}</h2><span class="muted num">${t('questsDone', { a: nf(done), b: nf(3) })}</span></div>`;
+  if (!qs.length) return `<section class="card quests"><div class="card-h"><h2>${icon('star')} ${t('quests')}</h2></div><p class="muted">${esc(t('questsLocked'))}</p></section>`;
+  let h = `<section class="card quests"><div class="card-h"><h2>${icon('star')} ${t('quests')}</h2><span class="muted num">${t('questsDone', { a: nf(done), b: nf(qs.length) })}</span></div>`;
   for (const q of qs) {
-    const p = E.questProgress(q, d), ok = !!d.quests[q.id];
+    const p = E.questProgress(q, d, k), ok = !!d.quests[q.id];
     const pct = q.kind === 'clean' ? (ok ? 100 : 0) : Math.min(100, p / q.target * 100);
     const claim = q.kind === 'clean' && !ok && E.cleanClaimable(k);
     h += `<div class="quest ${ok ? 'done' : ''}"><div class="q-check">${ok ? icon('check') : ''}</div>
-      <div class="q-main"><div class="q-t">${esc(L(q))}</div>
+      <div class="q-main"><div class="q-t">${esc(locDigits(L(q)))}</div>
       ${q.kind === 'clean' ? '' : `<div class="q-bar"><div style="width:${pct}%"></div></div><div class="q-p num">${nf(Math.min(p, q.target))} / ${nf(q.target)}</div>`}</div>
       ${claim ? `<button class="btn-claim" data-act="claim-clean">${t('claim')}</button>` : `<div class="q-r num">${sn(q.reward)}</div>`}</div>`;
   }
-  h += `<div class="sweep ${d.quests.sweep ? 'done' : ''}">${icon('trophy')} ${t('sweepBonus', { n: nf(50) })}</div></section>`;
+  h += `<div class="sweep ${d.quests.sweep ? 'done' : ''}">${icon('trophy')} ${t('sweepBonus', { n: nf(30) })}</div></section>`;
   return h;
 }
 function tile(it) {
   const sk = E.skill(it.skill);
-  return `<button class="tile ${it.bad ? 'bad' : ''}" data-log="${it.id}" style="${skillGrad(sk)}"><span class="t-emo">${it.emoji}</span><span class="t-name">${esc(L(it))}</span><span class="t-xp num">${rateText(it)}</span></button>`;
+  return `<button class="tile act-row ${it.bad ? 'bad' : ''}" data-log="${it.id}" style="${skillGrad(sk || { c1: '#94a3b8', c2: '#64748b' })}"><span class="t-emo">${esc(it.emoji)}</span><span class="t-copy"><span class="t-name">${esc(L(it))}</span><span class="t-xp num" dir="ltr">${rateText(it)}</span></span><span class="t-go">${icon('chevron')}</span></button>`;
 }
 
 // ---------------- Log ----------------
@@ -167,20 +179,21 @@ function renderLog() {
   const st = E.stats(), s = S();
   let h = `<header class="page-h"><h1>${t('tabLog')}</h1>${miniLevel(st)}</header>
     <div class="seg big"><button class="${logTab === 'good' ? 'on' : ''}" data-act="logtab" data-v="good">${icon('bolt')} ${t('good')}</button><button class="${logTab === 'bad' ? 'on bad' : ''}" data-act="logtab" data-v="bad">${icon('skull')} ${t('bad')}</button></div>`;
+  if (!E.catalog().length) return h + emptyBoard();
   if (logTab === 'good') {
     for (const sk of SKILLS) {
-      const items = [...ACTIVITIES, ...s.custom.filter(c => !c.bad)].filter(a => a.skill === sk.id);
+      const items = E.goodItems().filter(a => a.skill === sk.id);
       h += `<section class="log-sec" style="${skillGrad(sk)}"><div class="log-sec-h"><span class="sk-ic sm">${icon(sk.icon)}</span><h2>${L(sk)}</h2><span class="sk-lv">${t('lv')} <b class="num">${nf(st.skills[sk.id].level)}</b></span></div>
-        <div class="grid">${items.map(tile).join('')}<button class="tile add" data-act="custom" data-skill="${sk.id}">${icon('plus')}<span class="t-name">${t('addCustom')}</span></button></div></section>`;
+        <div class="act-list">${items.map(tile).join('')}<button class="tile add act-row" data-act="custom" data-skill="${sk.id}">${icon('plus')}<span class="t-name">${t('addCustom')}</span></button></div></section>`;
     }
   } else {
-    const items = [...HABITS, ...s.custom.filter(c => c.bad)];
-    h += `<p class="warn">${icon('skull')} ${t('badWarn')}</p><div class="grid">`;
+    const items = E.badItems();
+    h += `<p class="warn">${icon('skull')} ${t('badWarn')}</p><div class="act-list">`;
     for (const it of items) {
       const cs = E.cleanStreak(it.id);
-      h += `<button class="tile bad" data-log="${it.id}"><span class="t-emo">${it.emoji}</span><span class="t-name">${esc(L(it))}</span><span class="t-xp num">${rateText(it)}</span><span class="t-clean num">${nf(cs.cur)} ${t('daysClean')}</span></button>`;
+      h += `<button class="tile act-row bad" data-log="${it.id}"><span class="t-emo">${esc(it.emoji)}</span><span class="t-copy"><span class="t-name">${esc(L(it))}</span><span class="t-xp num" dir="ltr">${rateText(it)}</span><span class="t-clean num">${nf(cs.cur)} ${t('daysClean')}</span></span><span class="t-go">${icon('chevron')}</span></button>`;
     }
-    h += `<button class="tile add" data-act="custom" data-bad="1">${icon('plus')}<span class="t-name">${t('addCustom')}</span></button></div>`;
+    h += `<button class="tile add act-row" data-act="custom" data-bad="1">${icon('plus')}<span class="t-name">${t('addCustom')}</span></button></div>`;
   }
   return h;
 }
@@ -199,16 +212,17 @@ function closeSheet() { const root = document.getElementById('sheet-root'); root
 function openLogSheet(id) {
   const it = E.item(id); if (!it) return;
   const sk = E.skill(it.skill);
-  sheetState = { id, q: it.def || UNIT_CHIPS[it.unit][0] || 1, back: 0 };
+  sheetState = { id, q: it.def || defaultQty(it.unit) || UNIT_CHIPS[it.unit][0] || 1, back: 0 };
   const chips = UNIT_CHIPS[it.unit];
   const tracked = S().tracked.includes(id);
   openSheet(`
     <div class="sh-head" style="${skillGrad(sk)}"><div class="sh-emo">${it.emoji}</div><div><div class="sh-name">${esc(L(it))}</div>
-      <div class="sh-sub"><span class="pill">${icon(sk.icon)} ${L(sk)}</span><span class="num">${rateText(it)}</span></div></div></div>
+      <div class="sh-sub"><span class="pill">${icon(sk.icon)} ${L(sk)}</span><span class="num" dir="ltr">${rateText(it)}</span></div></div></div>
     ${it.unit === 'once' ? '' : `<div class="qty"><button class="qbtn" data-act="q-step" data-d="-1">−</button><div class="qval"><input id="qv" type="number" inputmode="numeric" min="1" value="${sheetState.q}"><span>${t('unit_' + it.unit)}</span></div><button class="qbtn" data-act="q-step" data-d="1">+</button></div>
     <div class="qchips">${chips.map(c => `<button class="qchip" data-act="q-set" data-v="${c}">${nf(c)}</button>`).join('')}</div>`}
     <div class="seg"><button class="on" data-act="back" data-v="0">${t('today')}</button><button data-act="back" data-v="1">${t('yesterday')}</button></div>
     <div class="sh-prev ${it.bad ? 'neg' : ''}"><div class="sh-prev-l">${it.bad ? t('youWillLose') : t('youWillGain')}</div><div class="sh-prev-x num" id="pv"></div><div class="sh-prev-m" id="pm"></div></div>
+    ${!it.bad && (it.unit === 'min' || it.unit === 'hours') ? `<p class="hint" id="fade-hint">${esc(t('fadeHint'))}</p>` : ''}
     ${it.bad ? `<p class="warn small">${t('badWarn')}</p><label class="tog"><input type="checkbox" data-act="track" ${tracked ? 'checked' : ''}><span></span>${t('trackStreak')}</label>` : ''}
     <button class="btn-primary ${it.bad ? 'danger' : ''}" data-act="do-log">${it.bad ? t('confess') : t('logIt')}</button>`, it.bad ? 'bad' : '');
   updatePreview();
@@ -219,7 +233,8 @@ function updatePreview(syncInput = true) {
   if (!sheetState) return;
   const it = E.item(sheetState.id), p = E.preview(it, sheetState.q, sheetState.back);
   document.getElementById('pv').textContent = xpt(p.x);
-  document.getElementById('pm').textContent = p.m > 1 ? '×' + nf(p.m, { maximumFractionDigits: 2 }) + ' ' + t('streakBonus') : '';
+  document.getElementById('pm').textContent = p.blocked ? t('alreadyLogged') : (!it.bad && p.faded ? t('fadeHint') : (p.m > 1 ? '×' + nf(p.m, { maximumFractionDigits: 2 }) + ' ' + t('streakBonus') : ''));
+  const logBtn = document.querySelector('[data-act="do-log"]'); if (logBtn) logBtn.disabled = !!p.blocked;
   const inp = document.getElementById('qv'); if (inp && syncInput) inp.value = sheetState.q;
   document.querySelectorAll('.qchip').forEach(c => c.classList.toggle('on', +c.dataset.v === sheetState.q));
   document.querySelectorAll('.sheet [data-act="back"]').forEach(c => c.classList.toggle('on', +c.dataset.v === sheetState.back));
@@ -231,6 +246,7 @@ async function doLog(btn) {
   const r = btn.getBoundingClientRect(); const cx = r.left + r.width / 2, cy = r.top;
   const before = E.snapshot();
   const e = E.logActivity(id, q, back);
+  if (!e) { toast(`<span class="t-ic">⏳</span><div><b>${esc(t('alreadyLogged'))}</b></div>`, ''); return; }
   const k = E.dayKey(e.t);
   const quests = E.reconcile(k);
   const after = E.snapshot();
@@ -241,13 +257,13 @@ async function doLog(btn) {
   if (e.x >= 0) { sfx.log(); haptic(25); floatText(cx, cy, xpt(e.x), 'pos'); burst(cx, cy); }
   else { sfx.bad(); haptic([60, 40, 120]); floatText(cx, cy, xpt(e.x), 'neg'); burst(cx, cy, ['#ef4444', '#7f1d1d', '#f97316'], 18, 90); document.body.classList.add('shake'); setTimeout(() => document.body.classList.remove('shake'), 500); }
   xpToast(e, before, after);
-  for (const q of quests) setTimeout(() => { sfx.coin(); toast(`<span class="t-ic">📜</span><div><b>${q.id === 'sweep' ? t('sweep') : t('quest')}</b><span>${q.id === 'sweep' ? '' : esc(L(q))}</span></div><b class="num pos">${xpt(q.reward)}</b>`, 'quest'); }, 700);
+  for (const q of quests) setTimeout(() => { sfx.coin(); toast(`<span class="t-ic">📜</span><div><b>${q.id === 'sweep' ? t('sweep') : t('quest')}</b><span>${q.id === 'sweep' ? '' : esc(locDigits(L(q)))}</span></div><b class="num pos">${xpt(q.reward)}</b>`, 'quest'); }, 1200);
   for (const sk of SKILLS) {
     const a = before.skills[sk.id], b = after.skills[sk.id];
-    if (a !== b) setTimeout(() => toast(`<span class="t-ic sk" style="${skillGrad(sk)}">${icon(sk.icon)}</span><div><b>${t(b > a ? 'skillUp' : 'skillDown', { s: L(sk), n: nf(b) })}</b></div>`, b > a ? 'up' : 'down'), 900);
+    if (a !== b) setTimeout(() => toast(`<span class="t-ic sk" style="${skillGrad(sk)}">${icon(sk.icon)}</span><div><b>${t(b > a ? 'skillUp' : 'skillDown', { s: L(sk), n: nf(b) })}</b></div>`, b > a ? 'up' : 'down'), 1800);
   }
   if (after.level !== before.level) await new Promise(res => setTimeout(res, 650)), await levelOverlay(before, after);
-  ach.forEach((a, i) => setTimeout(() => { sfx.coin(); toast(`<span class="t-ic">${a.icon}</span><div><b>${t('achUnlocked')}</b><span>${esc(a[getLang()][0])}</span></div>`, 'ach', 4200); }, 400 + i * 600));
+  ach.forEach((a, i) => setTimeout(() => { sfx.coin(); toast(`<span class="t-ic">${a.icon}</span><div><b>${t('achUnlocked')}</b><span>${esc(a[getLang()][0])}</span></div>`, 'ach', 4200); }, 2400 + i * 800));
 }
 function undoEvent(e) {
   if (e.k === 'chb') { const c = E.getChallenge(e.c); if (c) { c.status = 'active'; delete c.completedAt; delete c.completedDay; } }
@@ -269,7 +285,7 @@ function toast(html, cls = '', ms = 3200) {
   const root = document.getElementById('toasts');
   const el = document.createElement('div'); el.className = 'toast ' + cls; el.innerHTML = html;
   root.appendChild(el);
-  while (root.children.length > 3) root.firstChild.remove();
+  while (root.children.length > 2) root.firstChild.remove();
   setTimeout(() => { el.classList.add('out'); setTimeout(() => el.remove(), 350); }, ms);
   return el;
 }
@@ -390,7 +406,7 @@ function renderSettings() {
   let h = `<header class="page-h"><h1>${t('settings')}</h1>${miniLevel(st)}</header>
   <section class="card"><div class="card-h"><h2>${t('profile')}</h2></div>
     <div class="prof"><div class="prof-av">${avatarSVG({ tier: st.rank.tier, photo: s.photo, size: 96 })}</div>
-    <div class="prof-f"><label class="fld"><span>${t('name')}</span><input id="nm" value="${esc(s.name)}" maxlength="24" placeholder="Player"></label>
+    <div class="prof-f"><label class="fld"><span>${t('name')}</span><input id="nm" value="${esc(s.name)}" maxlength="24" placeholder="${esc(t('namePh'))}"></label>
     <div class="btns"><label class="btn-ghost">${icon('camera')} ${t('uploadPhoto')}<input type="file" accept="image/*" id="photo" hidden></label>
     ${s.photo ? `<button class="btn-ghost" data-act="rm-photo">${icon('trash')}</button>` : ''}</div></div></div></section>
   <section class="card set">
@@ -403,10 +419,11 @@ function renderSettings() {
     <p class="hint">${t('aimlessHint')}</p>
   </section>
   ${syncCard()}
-  <section class="card"><div class="card-h"><h2>${t('cleanStreaks')}</h2></div><div class="chk-grid">
-    ${[...HABITS, ...s.custom.filter(c => c.bad)].map(it => `<label class="chk"><input type="checkbox" data-act="trackset" data-id="${it.id}" ${s.tracked.includes(it.id) ? 'checked' : ''}><span>${it.emoji} ${esc(L(it))}</span></label>`).join('')}</div></section>
-  <section class="card"><div class="card-h"><h2>${t('custom')}</h2><button class="link" data-act="custom">${icon('plus')} ${t('addCustom')}</button></div>
-    ${s.custom.length ? s.custom.map(c => `<div class="row"><span class="r-emo">${esc(c.emoji)}</span><div class="r-main"><div class="r-n">${esc(c.name)}</div><div class="r-s">${L(E.skill(c.skill))} · ${rateText(c)}</div></div><button class="r-del" data-act="del-custom" data-id="${c.id}">${icon('trash')}</button></div>`).join('') : `<p class="muted">${t('noCustom')}</p>`}</section>
+  <section class="card"><div class="card-h"><h2>${t('xpGuide')}</h2></div><p class="hint" style="margin-top:0">${esc(t('xpGuideBody'))}</p></section>
+  <section class="card"><div class="card-h"><h2>${t('cleanStreaks')}</h2></div>${E.badItems().length ? `<div class="chk-grid">
+    ${E.badItems().map(it => `<label class="chk"><input type="checkbox" data-act="trackset" data-id="${it.id}" ${s.tracked.includes(it.id) ? 'checked' : ''}><span>${esc(it.emoji)} ${esc(L(it))}</span></label>`).join('')}</div>` : `<p class="muted">${t('noCatalog')}</p>`}</section>
+  <section class="card"><div class="card-h"><h2>${t('catalog')}</h2><button class="link" data-act="custom">${icon('plus')} ${t('addCustom')}</button></div>
+    ${s.custom.length ? s.custom.map(c => `<div class="row"><span class="r-emo">${esc(c.emoji)}</span><div class="r-main"><div class="r-n">${esc(L(c))}</div><div class="r-s">${L(E.skill(c.skill))} · <span dir="ltr">${rateText(c)}</span></div></div><button class="r-del" data-act="edit-custom" data-id="${c.id}">${icon('edit')}</button><button class="r-del" data-act="del-custom" data-id="${c.id}">${icon('trash')}</button></div>`).join('') : `<p class="muted">${t('noCatalog')}</p>`}</section>
   <section class="card"><div class="card-h"><h2>${t('backup')}</h2><span class="muted small">${t('lastBackup', { d: lb })}</span></div>
     <div class="btns"><button class="btn-primary sm" data-act="export">${icon('download')} ${t('exportData')}</button><label class="btn-ghost">${icon('upload')} ${t('importData')}<input type="file" accept="application/json,.json" id="imp" hidden></label></div>
     <div class="btns" style="margin-top:8px"><button class="btn-ghost" data-act="copy-backup">📋 ${s.lang === 'fa' ? 'کپی متن بکاپ' : 'Copy Backup Text'}</button><button class="btn-ghost" data-act="paste-backup">📥 ${s.lang === 'fa' ? 'بازیابی از متن' : 'Paste Backup'}</button></div>
@@ -500,15 +517,29 @@ async function joinSyncFromUi() {
     toast(`<span class="t-ic">🔗</span><div><b>${t('syncLinked')}</b><span>${st.state === 'ok' ? t('syncOk') : t('syncNeedsStore')}</span></div>`, 'up');
   } catch (e) { alert((e && e.message) || t('syncError')); }
 }
-function openCustomSheet(skillId = 'body', bad = false) {
-  openSheet(`<h2 class="sh-title">${t('addCustom')}</h2>
-    <label class="fld"><span>${t('customName')}</span><input id="cn" maxlength="40"></label>
-    <div class="fld-row"><label class="fld"><span>${t('emoji')}</span><input id="ce" value="${bad ? '💀' : '⭐'}" maxlength="4"></label>
-    <label class="fld"><span>${t('xpPerUnit')}</span><input id="cx" type="number" inputmode="numeric" value="${bad ? 50 : 5}" min="1"></label></div>
-    <div class="fld-row"><label class="fld"><span>${t('skill')}</span><select id="cs">${SKILLS.map(s => `<option value="${s.id}" ${s.id === skillId ? 'selected' : ''}>${L(s)}</option>`).join('')}</select></label>
-    <label class="fld"><span>${t('unit')}</span><select id="cu">${['min', 'reps', 'times', 'hours', 'once'].map(u => `<option value="${u}">${u === 'once' ? t('once') : t('unit_' + u)}</option>`).join('')}</select></label></div>
-    <label class="tog"><input type="checkbox" id="cb" ${bad ? 'checked' : ''}><span></span>${t('isBad')}</label>
+function openCustomSheet(skillId = 'mind', bad = false, editId = '') {
+  const cur = editId ? E.item(editId) : null;
+  const unit = cur?.unit || 'once';
+  const xp = cur ? Math.abs(cur.xp) : Math.abs(suggestedXp(unit, bad));
+  openSheet(`<h2 class="sh-title">${cur ? t('editCustom') : t('addCustom')}</h2>
+    <p class="hint" style="margin-top:0">${esc(t('xpGuideBody'))}</p>
+    <label class="fld"><span>${t('customName')}</span><input id="cn" maxlength="40" value="${esc(cur ? L(cur) : '')}"></label>
+    <div class="fld-row"><label class="fld"><span>${t('emoji')}</span><input id="ce" value="${esc(cur?.emoji || (bad ? '⚠️' : '⭐'))}" maxlength="4"></label>
+    <label class="fld"><span>${t('xpPerUnit')}</span><input id="cx" type="number" inputmode="numeric" value="${xp}" min="1"></label></div>
+    <div class="emoji-pick">${['⭐','💪','📚','💻','🧘','🏃','🥗','😴','📝','🎯','💧','🧹','⚠️','📱','🍔','🎮'].map(e => `<button type="button" class="qchip" data-act="pick-emoji" data-v="${e}">${e}</button>`).join('')}</div>
+    <div class="fld-row"><label class="fld"><span>${t('skill')}</span><select id="cs">${SKILLS.map(s => `<option value="${s.id}" ${s.id === (cur?.skill || skillId) ? 'selected' : ''}>${L(s)}</option>`).join('')}</select></label>
+    <label class="fld"><span>${t('unit')}</span><select id="cu">${['min', 'reps', 'times', 'hours', 'once'].map(u => `<option value="${u}" ${u === unit ? 'selected' : ''}>${u === 'once' ? t('once') : t('unit_' + u)}</option>`).join('')}</select></label></div>
+    <label class="tog"><input type="checkbox" id="cb" ${ (cur ? cur.bad : bad) ? 'checked' : ''}><span></span>${t('isBad')}</label>
+    <input type="hidden" id="cid" value="${esc(editId)}">
     <button class="btn-primary" data-act="save-custom">${t('save')}</button>`);
+  const syncRate = () => {
+    const u = document.getElementById('cu')?.value || 'once';
+    const isBad = !!document.getElementById('cb')?.checked;
+    const inp = document.getElementById('cx');
+    if (inp && !cur) inp.value = Math.abs(suggestedXp(u, isBad));
+  };
+  document.getElementById('cu')?.addEventListener('change', syncRate);
+  document.getElementById('cb')?.addEventListener('change', syncRate);
 }
 
 // ---------------- Modals: welcome + weekly report ----------------
@@ -516,8 +547,8 @@ function welcome() {
   return overlay(`<div class="ov-bg"></div><div class="ov-box welcome" style="${tierStyle(1)}">
     <div class="ov-av">${avatarSVG({ tier: 1, size: 150, badge: t('lv') + ' ' + nf(1) })}</div>
     <h1 class="wl-title">${t('welcomeTitle')}</h1><p class="wl-body">${t('welcomeBody')}</p>
-    <label class="fld"><span>${t('name')}</span><input id="wn" maxlength="24" placeholder="Ali"></label>
-    <div class="seg sm"><button class="on" data-wl="en">English</button><button data-wl="fa">فارسی</button></div>
+    <label class="fld"><span>${t('name')}</span><input id="wn" maxlength="24" placeholder="${esc(t('namePh'))}"></label>
+    <div class="seg sm"><button class="${S().lang === 'en' ? 'on' : ''}" data-wl="en">English</button><button class="${S().lang === 'fa' ? 'on' : ''}" data-wl="fa">فارسی</button></div>
     <button class="btn-primary" data-close id="wstart">${t('start')}</button></div>`, 'welcome-ov');
 }
 function weeklyReport() {
@@ -537,6 +568,7 @@ app.addEventListener('click', async ev => {
   if (el.dataset.wl) { S().lang = el.dataset.wl; E.save(); applyLang(); render();
     const box = el.closest('.ov'); box.querySelector('.wl-title').textContent = t('welcomeTitle'); box.querySelector('.wl-body').textContent = t('welcomeBody');
     box.querySelector('#wstart').textContent = t('start'); box.querySelector('.fld span').textContent = t('name');
+    const wn = box.querySelector('#wn'); if (wn) wn.placeholder = t('namePh');
     box.querySelectorAll('[data-wl]').forEach(b => b.classList.toggle('on', b === el)); return; }
   const a = el.dataset.act, s = S();
   if (el.dataset.layer) { sfx.tap(); return focusLayerCard(el.dataset.layer); }
@@ -577,15 +609,18 @@ app.addEventListener('click', async ev => {
     case 'opt': s[el.dataset.k] = el.checked; E.save(); setFx({ sound: s.sound, haptics: s.haptics }); return;
     case 'trackset': { const id = el.dataset.id; s.tracked = el.checked ? [...new Set([...s.tracked, id])] : s.tracked.filter(x => x !== id); E.save(); return; }
     case 'rm-photo': s.photo = null; E.save(); return render();
-    case 'custom': return openCustomSheet(el.dataset.skill || 'body', !!el.dataset.bad);
+    case 'pick-emoji': { const inp = document.getElementById('ce'); if (inp) inp.value = el.dataset.v; return; }
+    case 'custom': return openCustomSheet(el.dataset.skill || 'mind', !!el.dataset.bad);
+    case 'edit-custom': return openCustomSheet('mind', false, el.dataset.id);
     case 'save-custom': {
       const name = document.getElementById('cn').value.trim(); if (!name) return document.getElementById('cn').focus();
-      const bad = document.getElementById('cb').checked, unit = document.getElementById('cu').value;
-      const xp = Math.max(1, Math.min(5000, Math.abs(parseInt(document.getElementById('cx').value) || 1)));
-      s.custom.push({ id: 'c_' + Date.now().toString(36), custom: true, name, emoji: document.getElementById('ce').value.trim() || '⭐', skill: document.getElementById('cs').value,
-        unit, xp: bad ? -xp : xp, def: UNIT_CHIPS[unit][2] || UNIT_CHIPS[unit][0] || 1, bad });
+      const saved = E.saveCustom({
+        name, emoji: document.getElementById('ce').value.trim() || '⭐', skill: document.getElementById('cs').value,
+        unit: document.getElementById('cu').value, xp: document.getElementById('cx').value, bad: document.getElementById('cb').checked,
+      }, document.getElementById('cid')?.value || '');
+      if (!saved) return;
       E.save(); closeSheet(); return render(); }
-    case 'del-custom': if (!confirm(t('del') + '?')) return; s.custom = s.custom.filter(c => c.id !== el.dataset.id); s.tracked = s.tracked.filter(x => x !== el.dataset.id); E.save(); return render();
+    case 'del-custom': if (!confirm(t('del') + '?')) return; E.deleteCustom(el.dataset.id); E.save(); return render();
     case 'export': return doExport();
     case 'reset': { const v = prompt(t('resetConfirm')); if (v === 'RESET') { E.resetAll(); applyLang(); render(); } return; }
   }
@@ -722,6 +757,11 @@ function forcefieldSVG(size = 320, opts = {}) {
 }
 function aimlessBanner(compact = false) {
   const amt = S().goals.aimlessPenaltyXp;
+  if (amt <= 0) {
+    return '<section class="card aimless-soft" data-aimless>' +
+      '<div><b>' + esc(t('aimlessSoftTitle')) + '</b><p>' + esc(t('aimlessSoftBody')) + '</p></div>' +
+      '<button class="btn-ghost sm" data-act="go-goals">' + esc(t('setGoals')) + '</button></section>';
+  }
   return '<section class="aimless ' + (compact ? 'compact' : '') + '" data-aimless>' +
     '<div class="aimless-ic">' + icon('warn') + '</div>' +
     '<div class="aimless-main"><div class="aimless-t"><span>' + esc(t('aimlessTitle')) + '</span>' + (amt > 0 ? '<b class="num">' + xpDay(amt) + '</b>' : '') + '</div>' +
@@ -1202,7 +1242,12 @@ async function handleChallengeAction(a, el) {
 
 // ---------------- Boot ----------------
 async function boot() {
-  E.load(); setFx({ sound: S().sound, haptics: S().haptics });
+  E.load();
+  if (!S().welcomed) {
+    const nav = String(navigator.language || '').toLowerCase();
+    if (nav.startsWith('fa')) S().lang = 'fa';
+  }
+  setFx({ sound: S().sound, haptics: S().haptics });
   Sync.setStatusListener(st => {
     const el = document.getElementById('sync-status');
     if (el) el.textContent = syncStatusText(true);
@@ -1232,7 +1277,7 @@ async function boot() {
 }
 // capture welcome name before overlay closes
 document.addEventListener('click', ev => {
-  if (ev.target.id === 'wstart') { const v = document.getElementById('wn')?.value.trim(); S().name = v || S().name || 'Ali'; S().welcomed = true; S().created = Date.now(); E.save(); render(); sfx.up(); }
+  if (ev.target.id === 'wstart') { const v = document.getElementById('wn')?.value.trim(); S().name = v || S().name || t('playerFallback'); S().welcomed = true; S().created = Date.now(); E.save(); render(); sfx.up(); }
 }, true);
 window.__lifeRPG = { E, render, go };
 boot();
